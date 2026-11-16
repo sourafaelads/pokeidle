@@ -393,7 +393,7 @@ pub(crate) mod webview2;
 #[cfg(target_os = "windows")]
 pub use self::webview2::ScrollBarStyle;
 #[cfg(target_os = "windows")]
-pub use self::webview2::browser_extension_id;
+pub use self::webview2::{browser_extension_id, process_memory, ProcMem};
 #[cfg(target_os = "windows")]
 use self::webview2::*;
 #[cfg(target_os = "windows")]
@@ -2163,6 +2163,18 @@ impl WebView {
   #[cfg(windows)]
   pub fn open_task_manager(&self) -> Result<()> {
     self.webview.open_task_manager()
+  }
+
+  /// (patch PokeIdle Hub, só Windows) id do frame principal desta página.
+  #[cfg(windows)]
+  pub fn main_frame_id(&self) -> Option<u32> {
+    self.webview.main_frame_id()
+  }
+
+  /// (patch PokeIdle Hub, só Windows) processos do motor com a RAM de cada um.
+  #[cfg(windows)]
+  pub fn process_report(&self, f: Box<dyn FnOnce(Vec<ProcMem>)>) -> Result<()> {
+    self.webview.process_report(f)
   }
 
   /// (patch PokeIdle Hub, só Windows) memória baixa para páginas fora da vista.

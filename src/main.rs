@@ -15,7 +15,8 @@ use tao::{
 use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 /// Versão com Kick só quando compilado com `--features kick`.
-const KICK: bool = cfg!(feature = "kick");
+/// Twitch e Kick no mesmo app (desde a v0.50 não existe mais exe separado da Kick).
+const KICK: bool = true;
 
 const TOOLBAR_H: f64 = 38.0; // altura lógica da barra
 const OFFSCREEN: i32 = -30000; // onde ficam as contas "escondidas" (continuam rodando)
@@ -91,6 +92,12 @@ struct Config {
     /// Avisa quando as poções marcadas no automático somarem menos que isto (0 = não avisar)
     #[serde(default = "dez_mil")]
     alerta_pocao: u64,
+    /// Lives com vídeo ligadas, iguais para todas as contas: "twitch:canal" ou "kick:canal" (padrão: nenhuma)
+    #[serde(default)]
+    lives: Vec<String>,
+    /// Entrar também no chat da Twitch (modo antigo, sem vídeo). Padrão: desligado
+    #[serde(default)]
+    chat_twitch: bool,
 }
 
 fn dez_mil() -> u64 { 10_000 }
@@ -124,7 +131,7 @@ fn itens_baixos(v: &serde_json::Value, lim_bola: u64, lim_pocao: u64) -> Vec<Str
 
 const INSTA: &str = "sourafaelads";
 /// Versão deste app (compare com a "tag" da Release no GitHub, ex.: v0.37)
-const VERSAO: &str = "0.43";
+const VERSAO: &str = "0.50";
 /// Repositório onde saem as versões novas (Releases)
 const REPO_PADRAO: &str = "sourafaelads/pokeidle";
 fn repo_padrao() -> String { REPO_PADRAO.into() }
@@ -146,70 +153,6 @@ fn kick_logged(wv: &WebView) -> bool {
     wv.cookies_for_url("https://kick.com/").map(|cs| cs.iter().any(|c| c.name() == "session_token" && c.value().len() > 10)).unwrap_or(false)
 }
 
-/// Script das janelas escondidas da Kick.
-/// slot 0 = "gerente": a cada 2 min vê quais canais da lista estão ao vivo e avisa o app (que abre/fecha as outras janelas).
-/// Todas: mantêm o player tocando (mudo) e vão para o canal que o app mandar (window.__hubKickGo).
-fn kick_script(canais: &[String], slot: usize) -> String {
-    let ch: Vec<String> = canais.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
-    format!(r#"(function(){{
-  if (window !== window.top || window.__hubKick) return; window.__hubKick = true;
-  const CH = {ch}, SLOT = {slot};
-  const say = o => {{ try {{ window.ipc && window.ipc.postMessage('kick:' + JSON.stringify(Object.assign({{slot: SLOT}}, o))); }} catch (_) {{}} }};
-  const cur = () => location.pathname.replace(/^\//, '').split('/')[0].toLowerCase();
-  async function live(slug){{
-    try {{ const r = await fetch('/api/v2/channels/' + slug, {{ credentials: 'include' }}); if (!r.ok) return false;
-          const j = await r.json(); return !!(j && j.livestream); }} catch (_) {{ return false; }}
-  }}
-  function keepPlaying(){{
-    for (const b of document.querySelectorAll('button')) {{
-      const t = (b.innerText || '').trim();
-      if (/^(start watching|come[cç]ar a assistir|assistir|i'?m 18|tenho 18|aceitar|accept|continuar)/i.test(t)) b.click();
-    }}
-    const v = document.querySelector('video'); if (v) {{ v.muted = true; if (v.paused) v.play().catch(()=>{{}}); }}
-    return !!(v && !v.paused);
-  }}
-  window.__hubKickGo = function(c){{ if (c && cur() !== c) location.href = '/' + c; }};
-  window.__hubDump = function(){{ try {{ window.ipc && window.ipc.postMessage('kickdump:' + document.documentElement.outerHTML); }} catch (_) {{}} }};
-  // qualidade mínima no player (160p): abre o menu de configurações do player e escolhe a menor
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  let Q = 'auto', qTries = 0;
-  const qn = e => {{ const m = /^\s*(\d{{3,4}})p/i.exec((e.textContent || '').trim()); return m ? +m[1] : 0; }};
-  function qOpts(){{ return [...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],li,button,label,div')].filter(e => e.children.length <= 3 && qn(e) && (e.textContent || '').trim().length < 20); }}
-  async function lowQ(){{
-    if (Q !== 'auto' || qTries++ > 8 || !document.querySelector('video')) return;
-    try {{
-      const btns = [...document.querySelectorAll('button')];
-      const gear = btns.find(b => /settings|configura|quality|qualidade|ajustes/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.title || '')));
-      if (!gear) return;
-      gear.click(); await sleep(500);
-      let opts = qOpts();
-      if (!opts.length) {{
-        const sub = [...document.querySelectorAll('[role=menuitem],button,li,div')].find(e => e.children.length <= 4 && /^(quality|qualidade)/i.test((e.textContent || '').trim()));
-        if (sub) {{ sub.click(); await sleep(500); opts = qOpts(); }}
-      }}
-      if (opts.length) {{
-        opts.sort((a, b) => qn(a) - qn(b));
-        opts[0].click(); Q = qn(opts[0]) + 'p';
-      }}
-      await sleep(300);
-      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }}));
-      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    }} catch (_) {{}}
-  }}
-  setInterval(lowQ, 15000); setTimeout(lowQ, 9000);
-  function report(){{ say({{ st: keepPlaying() ? 'ok' : 'carregando', ch: cur(), q: Q }}); }}
-  async function manager(){{
-    const L = []; for (const c of CH) {{ if (await live(c)) L.push(c); }}
-    say({{ lives: L }});
-    if (L.length && !L.includes(cur())) {{ location.href = '/' + L[0]; return; }}
-    if (!L.length) say({{ st: 'esperando' }}); else report();
-    setTimeout(manager, 120000);
-  }}
-  setInterval(keepPlaying, 30000);
-  setInterval(report, 60000);
-  setTimeout(SLOT === 0 ? manager : report, 6000);
-}})();"#, ch = serde_json::to_string(&ch).unwrap(), slot = slot)
-}
 
 fn emoji_padrao() -> String { "🧢".into() }
 
@@ -327,6 +270,7 @@ fn extensoes_padrao() -> Vec<String> {
     vec![
         "mhnplloljgchpfpcpbhmcokmnefodjnh".into(), // /hunt for PokeIdle
         "olccbpdjdkbfgondiiaicmlifhbcggmk".into(), // Rotom Sniper
+        "lhfeijlnlbglakplddjgbaopgcdfkcmm".into(), // Smart Market (preços do Mercado)
     ]
 }
 
@@ -373,6 +317,8 @@ impl Default for Config {
             repo_github: repo_padrao(),
             alerta_bola: dez_mil(),
             alerta_pocao: dez_mil(),
+            lives: Vec::new(),
+            chat_twitch: false,
         }
     }
 }
@@ -391,6 +337,275 @@ fn log(msg: &str) {
     if let Ok(mut g) = LOG.lock() { if let Some(f) = g.as_mut() { let _ = writeln!(f, "[{:>8}ms] {}", t, msg); let _ = f.flush(); } }
 }
 macro_rules! logf { ($($a:tt)*) => { log(&format!($($a)*)) } }
+
+// ---------- lives com vídeo (Twitch e Kick) ----------
+/// "twitch:Canal" -> ("twitch", "canal")
+fn live_parts(key: &str) -> Option<(&'static str, String)> {
+    let (p, c) = key.split_once(':')?;
+    let c: String = c.trim().to_lowercase().chars().filter(|x| x.is_ascii_alphanumeric() || *x == '_' || *x == '-').collect();
+    if c.is_empty() { return None; }
+    match p.trim().to_lowercase().as_str() { "twitch" => Some(("twitch", c)), "kick" => Some(("kick", c)), _ => None }
+}
+
+/// Script das páginas escondidas que assistem uma live (mudo, qualidade mínima, volta pro canal se for "raidado").
+const LIVE_JS: &str = r#"(function(){
+  if (window !== window.top || window.__hubLive) return; window.__hubLive = true;
+  const PLAT = __PLAT__, CH = __CH__;
+  const say = o => { try { window.ipc && window.ipc.postMessage('live:' + JSON.stringify(o)); } catch (_) {} };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  if (PLAT === 'twitch') { try {
+    localStorage.setItem('video-quality', JSON.stringify({ default: '160p30' }));
+    localStorage.setItem('video-muted', JSON.stringify({ default: true }));
+    localStorage.setItem('volume', '0');
+  } catch (_) {} }
+  const cur = () => location.pathname.replace(/^\//, '').split('/')[0].toLowerCase();
+  async function isLive(){
+    try {
+      if (PLAT === 'twitch') {
+        const r = await fetch('https://gql.twitch.tv/gql', { method: 'POST', headers: { 'Client-Id': 'kimne78kx3ncx6brgo4mv6wki5h1ko' },
+          body: JSON.stringify({ query: 'query{user(login:"' + CH + '"){stream{id}}}' }) });
+        const j = await r.json(); return !!(j && j.data && j.data.user && j.data.user.stream);
+      }
+      const r = await fetch('/api/v2/channels/' + CH, { credentials: 'include' }); if (!r.ok) return null;
+      const j = await r.json(); return !!(j && j.livestream);
+    } catch (_) { return null; }
+  }
+  function gate(){
+    for (const b of document.querySelectorAll('button')) {
+      const a = b.getAttribute('data-a-target') || '', t = (b.innerText || '').trim();
+      if (/mature|start-watching|content-classification-gate/i.test(a) || /^(start watching|come[cç]ar a assistir|assistir|i'?m 18|tenho 18|aceitar|accept|continuar)/i.test(t)) b.click();
+    }
+  }
+  let lastT = -1;
+  function playing(){
+    const v = document.querySelector('video'); if (!v) return false;
+    v.muted = true; if (v.paused) v.play().catch(() => {});
+    const t = v.currentTime, ok = !v.paused && v.readyState >= 2 && t !== lastT; lastT = t; return ok;
+  }
+  // Kick: escolhe a menor qualidade no menu do player
+  let Q = 'auto', qTries = 0;
+  const qn = e => { const m = /^\s*(\d{3,4})p/i.exec((e.textContent || '').trim()); return m ? +m[1] : 0; };
+  function qOpts(){ return [...document.querySelectorAll('[role=menuitemradio],[role=menuitem],[role=option],li,button,label,div')].filter(e => e.children.length <= 3 && qn(e) && (e.textContent || '').trim().length < 20); }
+  async function lowQ(){
+    if (PLAT !== 'kick' || Q !== 'auto' || qTries++ > 8 || !document.querySelector('video')) return;
+    try {
+      const gear = [...document.querySelectorAll('button')].find(b => /settings|configura|quality|qualidade|ajustes/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.title || '')));
+      if (!gear) return;
+      gear.click(); await sleep(500);
+      let opts = qOpts();
+      if (!opts.length) {
+        const sub = [...document.querySelectorAll('[role=menuitem],button,li,div')].find(e => e.children.length <= 4 && /^(quality|qualidade)/i.test((e.textContent || '').trim()));
+        if (sub) { sub.click(); await sleep(500); opts = qOpts(); }
+      }
+      if (opts.length) { opts.sort((a, b) => qn(a) - qn(b)); opts[0].click(); Q = qn(opts[0]) + 'p'; }
+      await sleep(300);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    } catch (_) {}
+  }
+  function q(){
+    if (PLAT === 'twitch') { try { return String(JSON.parse(localStorage.getItem('video-quality') || '{}').default || '').replace(/30$/, ''); } catch (_) { return ''; } }
+    return Q === 'auto' ? '' : Q;
+  }
+  let prevLive = null, stuck = 0, reloadT = Date.now(), lastSay = '', sayT = 0;
+  async function tick(){
+    if (cur() !== CH) { location.href = '/' + CH; return; } // raid / redirecionou: volta pro canal
+    const live = await isLive();
+    gate();
+    const p = playing();
+    const st = live === false ? 'offline' : (p ? 'ok' : 'carregando');
+    stuck = st === 'carregando' ? stuck + 1 : 0;
+    const virouLive = prevLive === false && live === true;
+    prevLive = live;
+    // entrou ao vivo agora, ou está ao vivo mas sem tocar há ~4 min: recarrega (no máximo a cada 10 min)
+    if ((virouLive && !p) || (stuck >= 8 && Date.now() - reloadT > 600000)) { reloadT = Date.now(); location.reload(); return; }
+    const o = { st, q: q() }, s = JSON.stringify(o);
+    if (s !== lastSay || Date.now() - sayT > 120000) { lastSay = s; sayT = Date.now(); say(o); }
+  }
+  window.__hubDump = function(){ try { window.ipc && window.ipc.postMessage('livedump:' + document.documentElement.outerHTML); } catch (_) {} };
+  setInterval(tick, 30000); setTimeout(tick, 8000);
+  setInterval(lowQ, 15000); setTimeout(lowQ, 9000);
+})();"#;
+
+/// Cria UMA página escondida (no perfil da conta, muda, fora da tela mas "visível" para não pausar) assistindo a live `key`.
+#[allow(clippy::too_many_arguments)]
+fn make_live_window(i: usize, key: &str, cfg: &Config, contexts: &mut [WebContext], args: &str, ext_on: bool,
+                    window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Msg>) -> Option<WebView> {
+    let (plat, ch) = live_parts(key)?;
+    let url = if plat == "twitch" { format!("https://www.twitch.tv/{ch}") } else { format!("https://kick.com/{ch}") };
+    let js = LIVE_JS.replace("__PLAT__", &serde_json::to_string(plat).unwrap()).replace("__CH__", &serde_json::to_string(&ch).unwrap());
+    let b = if cfg.motor_unico {
+        WebViewBuilder::new_with_web_context(&mut contexts[0]).with_profile_name(format!("conta{}", i + 1))
+    } else {
+        WebViewBuilder::new_with_web_context(&mut contexts[i])
+    };
+    let (p, k) = (proxy.clone(), key.to_string());
+    let r = b.with_url(url)
+        .with_bounds(rect(OFFSCREEN, 40, 480, 270))
+        .with_initialization_script_for_main_only(js, true)
+        .with_additional_browser_args(args.to_string())
+        .with_browser_extensions_enabled(ext_on)
+        .with_ipc_handler(move |req| {
+            if let Some(html) = req.body().strip_prefix("livedump:") {
+                let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(base_dir);
+                let f = dir.join(format!("diagnostico-live-conta{}-{}.html", i + 1, k.replace(':', "-")));
+                let r = std::fs::write(&f, html);
+                logf!("dump live conta{} {}: {} bytes ({:?})", i + 1, k, html.len(), r.err());
+                return;
+            }
+            if let Some(j) = req.body().strip_prefix("live:") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) { let _ = p.send_event(Msg::LiveStatus(i, k.clone(), v)); }
+            }
+        })
+        .build_as_child(window);
+    match r {
+        Ok(w) => { logf!("live conta{}: abriu {}", i + 1, key); Some(w) }
+        Err(e) => { logf!("ERRO live conta{} {}: {:?}", i + 1, key, e); None }
+    }
+}
+
+type Lives = Vec<Vec<(String, WebView)>>;
+type LiveSt = Vec<std::collections::BTreeMap<String, serde_json::Value>>;
+
+/// Abre/fecha as páginas de live de cada conta para bater com `cfg.lives` (só nas plataformas em que a conta está logada).
+#[allow(clippy::too_many_arguments)]
+fn sync_lives(kk: &mut Lives, lst: &mut LiveSt, cfg: &Config, twlog: &[Option<String>], kklog: &[bool], contexts: &mut [WebContext], args: &str, ext_on: bool,
+              window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Msg>) {
+    for i in 0..kk.len() {
+        let want: Vec<String> = cfg.lives.iter().filter(|k| match live_parts(k) {
+            Some(("twitch", _)) => twlog.get(i).map_or(false, |x| x.is_some()),
+            Some(("kick", _)) => kklog.get(i).copied().unwrap_or(false),
+            _ => false,
+        }).cloned().collect();
+        let antes = kk[i].len();
+        kk[i].retain(|(k, _)| want.contains(k));
+        lst[i].retain(|k, _| want.contains(k));
+        if antes != kk[i].len() { logf!("live conta{}: fechou {} página(s)", i + 1, antes - kk[i].len()); }
+        for k in &want {
+            if !kk[i].iter().any(|(x, _)| x == k) {
+                if let Some(w) = make_live_window(i, k, cfg, contexts, args, ext_on, window, proxy) {
+                    kk[i].push((k.clone(), w));
+                    lst[i].insert(k.clone(), serde_json::json!({ "st": "carregando" }));
+                }
+            }
+        }
+    }
+}
+
+/// Manda o estado das lives para a grade (por conta) e para o painel 📺 (somado).
+fn push_lives(dash: &WebView, panel: Option<&WebView>, kk: &Lives, lst: &LiveSt) {
+    let mut soma: std::collections::BTreeMap<String, (u32, u32, u32, u32)> = Default::default(); // ok, carregando, offline, total
+    for (i, v) in kk.iter().enumerate() {
+        let mut m = serde_json::Map::new();
+        for (k, _) in v {
+            let st = lst[i].get(k).cloned().unwrap_or(serde_json::json!({ "st": "carregando" }));
+            let e = soma.entry(k.clone()).or_default();
+            match st.get("st").and_then(|x| x.as_str()).unwrap_or("") { "ok" => e.0 += 1, "offline" => e.2 += 1, _ => e.1 += 1 }
+            e.3 += 1;
+            m.insert(k.clone(), st);
+        }
+        let _ = dash.evaluate_script(&format!("window.__lv&&window.__lv({},{})", i, serde_json::Value::Object(m)));
+    }
+    if let Some(p) = panel {
+        let o: serde_json::Map<String, serde_json::Value> = soma.into_iter()
+            .map(|(k, (a, b, c, n))| (k, serde_json::json!({ "ok": a, "load": b, "off": c, "n": n }))).collect();
+        let _ = p.evaluate_script(&format!("window.__st&&window.__st({})", serde_json::Value::Object(o)));
+    }
+}
+
+/// Quais destes canais da Twitch estão ao vivo agora (uma consulta só, sem login).
+fn twitch_ao_vivo(canais: &[String]) -> Option<Vec<String>> {
+    use std::io::{Read, Write};
+    let cs: Vec<String> = canais.iter().filter_map(|c| live_parts(&format!("twitch:{c}")).map(|x| x.1)).collect();
+    if cs.is_empty() { return Some(Vec::new()); }
+    let q: String = cs.iter().enumerate().map(|(k, c)| format!("c{}:user(login:\"{}\"){{stream{{id}}}} ", k, c)).collect();
+    let body = serde_json::json!({ "query": format!("query{{{}}}", q) }).to_string();
+    let host = "gql.twitch.tv";
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, 443)).ok()?.next()?;
+    let tcp = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(8)).ok()?;
+    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+    let mut s = native_tls::TlsConnector::new().ok()?.connect(host, tcp).ok()?;
+    let req = format!("POST /gql HTTP/1.0\r\nHost: {host}\r\nClient-Id: kimne78kx3ncx6brgo4mv6wki5h1ko\r\nContent-Type: text/plain;charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+    s.write_all(req.as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let _ = s.take(256 * 1024).read_to_end(&mut buf);
+    let txt = String::from_utf8_lossy(&buf);
+    let v: serde_json::Value = serde_json::from_str(txt.split("\r\n\r\n").nth(1)?.trim()).ok()?;
+    let d = v.get("data")?;
+    Some(cs.iter().enumerate().filter(|(k, _)| d.get(format!("c{k}")).and_then(|u| u.get("stream")).map_or(false, |x| !x.is_null())).map(|(_, c)| c.clone()).collect())
+}
+
+fn lives_rect(window: &tao::window::Window) -> Rect {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let tb = (TOOLBAR_H * scale).round() as u32;
+    let w = ((400.0 * scale).round() as u32).min(size.width);
+    let h = ((680.0 * scale).round() as u32).min(size.height.saturating_sub(tb));
+    rect(size.width.saturating_sub(w) as i32, tb as i32, w, h)
+}
+
+const LIVES_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+body{margin:0;background:#141016;color:#e8dfe6;font:13px/1.4 'Segoe UI',system-ui,sans-serif;border-left:1px solid #3a2a35;height:100vh;display:flex;flex-direction:column;user-select:none}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2a1d25}
+header b{font-size:15px}.sp{flex:1}
+button{background:#2a1d25;color:#e8dfe6;border:1px solid #4b3642;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit}
+button:hover{background:#3a2a35}
+.info{padding:8px 12px;color:#a58ea0;font-size:12px;border-bottom:1px solid #2a1d25}
+.info b{color:#ffd58a}
+main{overflow:auto;flex:1;padding:2px 10px 12px}
+h3{margin:12px 2px 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;display:flex;gap:8px;align-items:baseline}
+h3 .tw{color:#bf94ff}h3 .kk{color:#53fc18}h3 small{color:#6f5f69;font-weight:400;text-transform:none;letter-spacing:0}
+label{display:flex;align-items:center;gap:9px;padding:5px 6px;border-radius:6px;cursor:pointer}
+label:hover{background:#1f171c}
+input{accent-color:#bf94ff;width:16px;height:16px;margin:0}
+.kkl input{accent-color:#53fc18}
+.st{margin-left:auto;font-size:11px;color:#6f5f69}
+.st.on{color:#ff6b8a;font-weight:700}.st.ok{color:#6ee7a0;font-weight:600}.st.load{color:#ffd58a}
+.warn{color:#ffb0b0}
+</style></head><body>
+<header><b>📺 Lives</b><span class="sp"></span><button id="nn">Desmarcar tudo</button><button id="x" title="Fechar (Esc)">✕</button></header>
+<div class="info" id="info"></div>
+<main><h3><span class="tw">Twitch</span><small id="twn"></small></h3><div id="tw"></div><h3><span class="kk">Kick</span><small id="kkn"></small></h3><div id="kk" class="kkl"></div></main>
+<script>
+var D=__DATA__, SEL=new Set(D.sel), ST={}, AO={twitch:null};
+function send(m){window.ipc.postMessage(m);}
+function el(t,c,x){var e=document.createElement(t); if(c) e.className=c; if(x!=null) e.textContent=x; return e;}
+function key(p,c){return p+':'+String(c).toLowerCase();}
+function row(p,c){
+  var k=key(p,c), l=el('label'), i=el('input'); i.type='checkbox'; i.checked=SEL.has(k);
+  i.onchange=function(){ if(i.checked) SEL.add(k); else SEL.delete(k); save(); };
+  l.appendChild(i); l.appendChild(document.createTextNode(c)); var s=el('span','st'); s.id='s_'+k; l.appendChild(s); return l;
+}
+function draw(){ [['twitch','tw'],['kick','kk']].forEach(function(x){ var b=document.getElementById(x[1]); b.textContent=''; D[x[0]].forEach(function(c){ b.appendChild(row(x[0],c)); }); }); upd(); }
+function save(){ send('lives:'+JSON.stringify(Array.from(SEL))); upd(); }
+function upd(){
+  var nt=0,nk=0; SEL.forEach(function(k){ if(k.indexOf('twitch:')===0) nt++; else nk++; });
+  var pags=nt*D.ntw+nk*D.nkk, inf=document.getElementById('info'); inf.textContent='';
+  if(!SEL.size){ inf.textContent='Nenhuma live ligada. Marque as que quiser: todas as contas conectadas assistem as marcadas (mudo e na menor qualidade).'; }
+  else {
+    inf.appendChild(el('b',null,String(SEL.size))); inf.appendChild(document.createTextNode(' marcada(s) → '));
+    inf.appendChild(el('b',null,String(pags))); inf.appendChild(document.createTextNode(' página(s) com vídeo. Cada uma pesa uns 300–500 MB de RAM.'));
+    if((nt&&!D.ntw)||(nk&&!D.nkk)) inf.appendChild(el('div','warn','Falta conectar a '+(nt&&!D.ntw?'Twitch':'Kick')+' nas contas (na grade ▦).'));
+  }
+  document.getElementById('twn').textContent=D.ntw+' conta(s) conectada(s)';
+  document.getElementById('kkn').textContent=D.nkk+' conta(s) conectada(s)';
+  ['twitch','kick'].forEach(function(p){ D[p].forEach(function(c){
+    var k=key(p,c), s=document.getElementById('s_'+k); if(!s) return; var t='', cl='st', x=ST[k];
+    if(SEL.has(k)&&x){ if(x.ok){ t='assistindo '+x.ok+'/'+x.n; cl+=' ok'; } else if(x.off===x.n){ t='offline'; } else { t='abrindo…'; cl+=' load'; } }
+    else if(SEL.has(k)){ if(p==='twitch'?D.ntw:D.nkk){ t='abrindo…'; cl+=' load'; } else t='sem conta conectada'; }
+    else if(AO[p]&&AO[p].indexOf(String(c).toLowerCase())>=0){ t='● ao vivo'; cl+=' on'; }
+    s.textContent=t; s.className=cl;
+  }); });
+}
+window.__st=function(s){ST=s||{}; upd();};
+window.__aovivo=function(p,l){AO[p]=l||[]; upd();};
+document.getElementById('x').onclick=function(){send('livespanel');};
+document.getElementById('nn').onclick=function(){SEL.clear(); save(); draw();};
+document.addEventListener('keydown',function(e){ if(e.key==='Escape') send('livespanel'); });
+draw();
+</script></body></html>"#;
+
 
 fn base_dir() -> PathBuf {
     let root = std::env::var("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
@@ -517,6 +732,70 @@ fn load_config() -> Config {
     }
 }
 
+// ---------- medidor de RAM (log + memoria.csv + barra) ----------
+fn mb(b: u64) -> u64 { (b + 512 * 1024) / (1024 * 1024) }
+
+/// Pede ao motor a lista de processos; a resposta volta como Msg::Mem.
+fn pedir_memoria(wv: &WebView, proxy: &tao::event_loop::EventLoopProxy<Msg>) {
+    let p = proxy.clone();
+    if let Err(e) = wv.process_report(Box::new(move |v| { let _ = p.send_event(Msg::Mem(v)); })) {
+        logf!("medidor: motor não informou os processos ({:?})", e);
+    }
+}
+
+fn host_de(url: &str) -> String {
+    let u = url.split("://").nth(1).unwrap_or(url);
+    let h = u.split(['/', '?', '#']).next().unwrap_or("");
+    if url.starts_with("chrome-extension://") { "extensão".into() } else if h.is_empty() { "?".into() } else { h.to_string() }
+}
+
+/// Monta o relatório: (texto do log, começo da linha do CSV, total em bytes, resumo para a barra)
+fn relatorio_memoria(procs: &[wry::ProcMem], donos: &std::collections::HashMap<u32, String>, n_contas: usize) -> (String, String, u64, String) {
+    use std::collections::BTreeMap;
+    let app = wry::process_memory(std::process::id()).0;
+    let mut cat: BTreeMap<String, u64> = BTreeMap::new();
+    let mut linhas = Vec::new();
+    let mut total = app;
+    for p in procs {
+        total += p.private_ws;
+        let mut quem: Vec<String> = Vec::new();
+        for (raiz, url) in &p.frames {
+            let q = donos.get(raiz).cloned().unwrap_or_else(|| host_de(url));
+            if !quem.contains(&q) { quem.push(q); }
+        }
+        let grupo = match p.kind.as_str() {
+            "renderer" if quem.is_empty() => "extensões/workers".to_string(),
+            "renderer" => {
+                let q = &quem[0];
+                if q.starts_with("conta") { q.split_whitespace().next().unwrap_or(q).to_string() }
+                else if q.starts_with("live ") { "lives".into() }
+                else if q == "barra" || q == "grade" || q.starts_with("painel") || q.starts_with("login") { "interface".into() }
+                else if q == "rotom" || q == "extensão" { "extensões/workers".into() }
+                else { "outros".into() }
+            }
+            _ => "motor".to_string(),
+        };
+        *cat.entry(grupo).or_default() += p.private_ws;
+        linhas.push((p.private_ws, format!("  {:>5} MB  {:<9} pid {:<6} {}", mb(p.private_ws), p.kind, p.pid, quem.join(", "))));
+    }
+    linhas.sort_by(|a, b| b.0.cmp(&a.0));
+    let min = T0.get().map(|t| t.elapsed().as_secs() / 60).unwrap_or(0);
+    let g = |k: &str| mb(*cat.get(k).unwrap_or(&0));
+    let mut txt = format!("medidor: RAM total {} MB ({} processos + app {} MB) aos {} min\n", mb(total), procs.len(), mb(app), min);
+    for (k, v) in &cat { txt.push_str(&format!("  [{}] {} MB\n", k, mb(*v))); }
+    for (_, l) in &linhas { txt.push_str(l); txt.push('\n'); }
+    let contas: Vec<String> = (1..=4).map(|i| if i <= n_contas { g(&format!("conta{}", i)).to_string() } else { String::new() }).collect();
+    let csv = format!("{},{},{},{},{},{},{},{},{},{}",
+        min, mb(total), mb(app), g("motor"), contas.join(","), g("lives"), g("extensões/workers"), g("interface"), g("outros"), procs.len());
+    let mut tip = format!("RAM total: {} MB", mb(total));
+    for i in 1..=n_contas { tip.push_str(&format!("\nConta {}: {} MB", i, g(&format!("conta{}", i)))); }
+    tip.push_str(&format!("\nLives: {} MB\nMotor do Edge: {} MB\nExtensões: {} MB", g("lives"), g("motor"), g("extensões/workers")));
+    tip.push_str(&format!("\nBarra e painéis: {} MB\nApp: {} MB", g("interface"), mb(app)));
+    if g("outros") > 0 { tip.push_str(&format!("\nOutros: {} MB", g("outros"))); }
+    tip.push_str("\n\nClique: gerenciador do motor. Histórico em memoria.csv");
+    (txt, csv, total, tip)
+}
+
 #[derive(Debug)]
 enum Msg {
     Tab(usize),
@@ -538,11 +817,15 @@ enum Msg {
     Kick(usize, bool),
     TwLogin(usize),
     KickLogin(usize),
-    KickShow(usize),
-    KickStatus(usize, String),
+    LiveShow(usize),
+    LiveStatus(usize, String, serde_json::Value),
+    SetLives(Vec<String>),
+    LivesPanel,
+    TwLive(Vec<String>),
     TwCancel,
     TwStatus(usize, String),
     Tick,
+    Mem(Vec<wry::ProcMem>),
     Rename(usize, String),
 }
 
@@ -574,6 +857,9 @@ fn parse_msg(s: &str) -> Option<Msg> {
     if s == "taskmgr" { return Some(Msg::TaskMgr); }
     if s == "rotom" { return Some(Msg::Rotom); }
     if s == "insta" { return Some(Msg::Insta); }
+    if s == "livespanel" { return Some(Msg::LivesPanel); }
+    if let Some(j) = s.strip_prefix("lives:") { return serde_json::from_str::<Vec<String>>(j).ok().map(Msg::SetLives); }
+    if let Some(n) = s.strip_prefix("liveshow:") { return n.parse().ok().map(Msg::LiveShow); }
     if s == "update" { return Some(Msg::OpenUpdate); }
     if s == "reload:all" { return Some(Msg::Reload(None)); }
     if let Some(n) = s.strip_prefix("tab:") { return n.parse().ok().map(Msg::Tab); }
@@ -586,7 +872,7 @@ fn parse_msg(s: &str) -> Option<Msg> {
     if let Some(n) = s.strip_prefix("twlogin:") { return n.parse().ok().map(Msg::TwLogin); }
     if s == "twcancel" { return Some(Msg::TwCancel); }
     if let Some(n) = s.strip_prefix("kicklogin:") { return n.parse().ok().map(Msg::KickLogin); }
-    if let Some(n) = s.strip_prefix("kickshow:") { return n.parse().ok().map(Msg::KickShow); }
+    if let Some(n) = s.strip_prefix("kickshow:") { return n.parse().ok().map(Msg::LiveShow); }
     if let Some(n) = s.strip_prefix("reload:") { return n.parse().ok().map(|i| Msg::Reload(Some(i))); }
     if let Some(r) = s.strip_prefix("rename:") {
         let (i, name) = r.split_once(':')?;
@@ -1038,6 +1324,7 @@ button{{border:0;border-radius:6px;background:#3a2a33;color:#ddd;height:28px;pad
 button:hover{{background:#4b3642}}
 .tab.on{{background:#7b4fd6;color:#fff}}
 #rt.on{{background:#e05a5a;color:#fff}}
+#lvb.on{{background:#7b4fd6;color:#fff}}
 #ig{{background:transparent;padding:0 4px;gap:7px;color:#8f7a8a}}
 #ig:hover{{background:transparent;color:#e9d9e4}}
 #ig .ap{{font:600 11px/12px 'Segoe UI',sans-serif;text-align:right;letter-spacing:.02em;color:#ff9fd8}}
@@ -1061,10 +1348,11 @@ button:hover{{background:#4b3642}}
 {insta}{up}<span class="sp"></span>
 <button id="twx" onclick="send('twcancel')" style="display:none;background:#9146ff;color:#fff">✕ Fechar</button>
 <button id="g" onclick="send('grid')" title="Ctrl+G">▦ Grade</button>
+<button id="lvb" onclick="send('livespanel')" title="Escolher quais lives da Twitch e da Kick ficam ligadas">📺 Lives</button>
 <button id="rt" onclick="send('rotom')" title="Rotom Sniper da conta aberta (Ctrl+P)">🎯 Rotom</button>
 <button onclick="send('reload:all')" title="Recarregar todas">↻ Todas</button>
 <button id="dm" onclick="send('dmode')" title="Como seu nick aparece no Discord (clique para trocar)">Discord: mostrar</button>
-<button onclick="send('taskmgr')" title="Gerenciador do motor: RAM e CPU de cada página (contas, lives da Kick...)">📊</button>
+<button id="mb" onclick="send('taskmgr')" title="Gerenciador do motor: RAM e CPU de cada página (contas, lives...)">📊 <span id="mem"></span></button>
 <button onclick="send('devtools')" title="Salvar diagnóstico (cópia da página) para o suporte">🐞</button>
 <button onclick="send('config')" title="Abrir pasta de configuração">⚙</button>
 </div><script>
@@ -1081,6 +1369,8 @@ window.__state=function(active,grid){{
 window.__update=function(tag){{var b=document.getElementById('up');b.textContent='⬆ Nova versão '+tag;b.style.display='flex';}};
 window.__rotomMsg=function(){{var b=document.getElementById('rt');b.textContent='🎯 sem janela';setTimeout(function(){{b.textContent='🎯 Rotom'}},2500);}};
 window.__rotom=function(on){{document.getElementById('rt').classList.toggle('on',!!on);}};
+window.__livesp=function(on){{document.getElementById('lvb').classList.toggle('on',!!on);}};
+window.__mem=function(t,tip){{var e=document.getElementById('mem'); if(e) e.textContent=t; var b=document.getElementById('mb'); if(b) b.title=tip;}};
 window.__dmode=function(t){{document.getElementById('dm').textContent='Discord: '+t;}};
 window.__twl=function(on){{document.getElementById('twx').style.display=on?'flex':'none';}};
 window.__kick=function(i,on){{var b=document.getElementById('t'+i); if(b) b.classList.toggle('kick',!!on);}};
@@ -1194,23 +1484,7 @@ html,body{margin:0;height:100%;background:#140f13;color:#eee;font:14px 'Segoe UI
 .off{color:#a58ea0;margin:auto;text-align:center;line-height:1.6}
 .age{font-size:11px;color:#6f5f69}
 </style></head><body><div id="g"></div><script>
-var NAMES=__NAMES__, KICKON=__KICK__, DATA=[], SEEN=[], BASE=[], ALERT=[], TW=[], KK=[], KKN=[];
-function kkLine(i){
-  var w=el('div','tw'), t=KK[i];
-  var b=el('button','twbtn',t?'Trocar conta':'Conectar Kick'); b.style.background=t?'transparent':'#53fc18'; b.style.color=t?'#9be37a':'#0b0e0f'; if(t){b.style.border='1px solid #3a7a1e';}
-  b.onclick=function(e){e.stopPropagation(); window.ipc.postMessage('kicklogin:'+i);};
-  w.appendChild(el('span','dot'));
-  if(!t){ w.appendChild(el('span',null,'Kick: não conectada')); w.appendChild(b); return w; }
-  var n=KKN[i]||1, on=[], wait=false;
-  for(var k=0;k<n;k++){ var x=t[k]; if(!x) continue; if(x.st==='esperando') wait=true; if(x.ch && x.st==='ok') on.push(x.ch+(x.q?' · '+x.q:'')); }
-  var lab = on.length ? 'assistindo '+on.join(', ')+' ('+on.length+')' : (wait ? 'nenhum canal ao vivo, esperando' : 'abrindo lives…');
-  w.className='tw '+(on.length?'ok':'wait');
-  var s=el('span'); var kb=el('b',null,'Kick '); kb.style.color='#53fc18'; s.appendChild(kb); s.appendChild(document.createTextNode(lab)); w.appendChild(s);
-  var vb=el('button','twbtn','👁 Ver'); vb.title='Mostrar a live aqui (para resgatar pontos). Feche no ✕ lá em cima.'; vb.style.background='#1f3a12'; vb.style.color='#9be37a';
-  vb.onclick=function(e){e.stopPropagation(); window.ipc.postMessage('kickshow:'+i);}; w.appendChild(vb);
-  w.appendChild(b);
-  return w;
-}
+var NAMES=__NAMES__, DATA=[], SEEN=[], BASE=[], ALERT=[], TW=__TWI__, KK=__KKI__, LV=[];
 function sdSprite(n){ var id=String(n||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/♀/g,'f').replace(/♂/g,'m').replace(/[^a-z0-9]/g,''); return id?'https://play.pokemonshowdown.com/sprites/ani/'+id+'.gif':''; }
 // números no formato do jogo: "5.397.479", "−197.020", "7.406.851/h", "0,0/h"
 function pnum(x){ var t=String(x||'').replace(/\/h.*$/,'').replace(/\s/g,''); var neg=/^[−-]/.test(t); t=t.replace(/^[−+-]/,'').replace(/\./g,'').replace(',','.'); var v=parseFloat(t)||0; return neg?-v:v; }
@@ -1232,16 +1506,26 @@ setInterval(function(){
     var f=w.querySelector('.bar>i'); if(f) f.style.width=pct+'%';
   });
 }, 1000);
-function twLine(i){
-  var t=TW[i], w=el('div','tw');
-  function btn(txt){ var b=el('button','twbtn',txt); b.onclick=function(e){e.stopPropagation(); window.ipc.postMessage('twlogin:'+i);}; return b; }
-  if(!t){ w.appendChild(el('span','dot')); w.appendChild(el('span',null,'Twitch: não conectada')); w.appendChild(btn('Conectar Twitch')); return w; }
-  var label={ok:'conectada',entrando:'entrando nos chats…',conectando:'conectando…',caiu:'reconectando…',auth:'login expirou'}[t.st]||t.st;
-  w.className='tw '+(t.st==='ok'?'ok':(t.st==='auth'?'bad':'wait'));
+function lgBtn(txt,msg,on){ var b=el('button','twbtn',txt); b.onclick=function(e){e.stopPropagation(); window.ipc.postMessage(msg);};
+  if(on){ b.style.background='transparent'; b.style.border='1px solid #4b3642'; b.style.color='#c9b3ff'; } return b; }
+function contasLine(i){
+  var w=el('div','tw'), t=TW[i], k=KK[i];
+  var s=el('span'); var a=el('b',null,'Twitch '); a.style.color='#bf94ff'; s.appendChild(a); s.appendChild(document.createTextNode(t?t:'não conectada'));
+  w.appendChild(s); w.appendChild(lgBtn(t?'Trocar':'Conectar','twlogin:'+i,!!t));
+  var s2=el('span'); s2.style.marginLeft='10px'; var b=el('b',null,'Kick '); b.style.color='#53fc18'; s2.appendChild(b); s2.appendChild(document.createTextNode(k?'conectada':'não conectada'));
+  w.appendChild(s2); var kb=lgBtn(k?'Trocar':'Conectar','kicklogin:'+i,!!k); if(!k){kb.style.background='#53fc18'; kb.style.color='#0b0e0f';} w.appendChild(kb);
+  return w;
+}
+function livesLine(i){
+  var w=el('div','tw'), m=LV[i]||{}, ks=Object.keys(m), ok=0;
   w.appendChild(el('span','dot'));
-  var s=el('span'); s.appendChild(el('b',null,'Twitch ')); s.appendChild(document.createTextNode(label+(t.st==='ok'?' · '+t.j+'/'+t.t+' canais':''))); w.appendChild(s);
-  if(t.st==='auth') w.appendChild(btn('Entrar de novo'));
-  else { var tb=btn('Trocar conta'); tb.style.background='transparent'; tb.style.border='1px solid #5b3f8f'; tb.style.color='#c9b3ff'; w.appendChild(tb); }
+  if(!ks.length){ w.appendChild(el('span',null,'📺 Nenhuma live ligada')); w.appendChild(lgBtn('Escolher lives','livespanel',true)); return w; }
+  var s=el('span'); s.appendChild(el('b',null,'📺 '));
+  ks.forEach(function(k,j){ var x=m[k]||{}, nm=k.split(':')[1]||k, c=el('span'); if(x.st==='ok') ok++;
+    c.textContent=(j?' · ':'')+nm+(x.st==='ok'?' ✓'+(x.q?' '+x.q:''):(x.st==='offline'?' (offline)':' …'));
+    c.style.color=x.st==='ok'?(k.indexOf('kick:')===0?'#9be37a':'#c9b3ff'):'#a58ea0'; s.appendChild(c); });
+  w.appendChild(s); w.className='tw '+(ok?'ok':'wait');
+  var vb=lgBtn('👁 Ver','liveshow:'+i,true); vb.title='Mostrar a live aqui (para resgatar pontos). Feche no ✕ lá em cima.'; w.appendChild(vb);
   return w;
 }
 var LOW=[], TOP=[], TOPBASE=[];
@@ -1269,8 +1553,8 @@ function render(i){
   if(d.kick) c.appendChild(el('div','warn','⚠ Conta desconectada: aberta em outro lugar. O farm desta conta pode ter parado. Clique para abrir.'));
   var dup=[]; NAMES.forEach(function(n,j){ if(j!==i && n && n===NAMES[i] && !/^Conta \d+$/.test(n)) dup.push(j+1); });
   if(dup.length) c.appendChild(el('div','warn','⚠ Mesma conta da aba '+dup.join(', ')+': uma derruba a outra. Entre com outro alt numa delas.'));
-  c.appendChild(twLine(i));
-  if(KICKON) c.appendChild(kkLine(i));
+  c.appendChild(contasLine(i));
+  c.appendChild(livesLine(i));
   if(d.bon&&d.bon.length){
     var bn=el('div','bon');
     d.bon.forEach(function(t){ bn.appendChild(el('span','chip'+(/conectar|vincular|ativar|assista/i.test(t)?' dim':''),t)); });
@@ -1390,8 +1674,8 @@ window.__clearTop=function(i){TOP[i]=''; render(i);};
 window.__clear=function(i){ALERT[i]=false; render(i);};
 window.__low=function(i,l){LOW[i]=l||[]; render(i);};
 window.__tw=function(i,t){TW[i]=t; render(i);};
-window.__kk=function(i,t){ if(t&&t.lives) { if(!KK[i]) KK[i]={}; render(i); return; } if(!KK[i]) KK[i]={}; KK[i][(t&&t.slot)||0]=t; render(i);};
-window.__kkN=function(i,n){KKN[i]=n; if(KK[i]) for(var k in KK[i]) if(+k>=n) delete KK[i][k]; render(i);};
+window.__kk=function(i,t){KK[i]=!!t; render(i);};
+window.__lv=function(i,m){LV[i]=m||{}; render(i);};
 window.__setName=function(i,n){NAMES[i]=n; for(var j=0;j<NAMES.length;j++) render(j);};
 for(var i=0;i<NAMES.length;i++) render(i);
 if(NAMES.length<=1) g.style.gridTemplateColumns='1fr';
@@ -1493,46 +1777,6 @@ fn apply_layout_inner(window: &tao::window::Window, toolbar: &WebView, dash: &We
     let _ = toolbar.evaluate_script(&format!("window.__state&&window.__state({},{})", lay.active, lay.grid));
 }
 
-/// Cria UMA janela escondida da Kick (no perfil da conta, muda, fora da tela mas "visível" para não pausar).
-#[allow(clippy::too_many_arguments)]
-fn make_kick_window(i: usize, slot: usize, canal: &str, cfg: &Config, contexts: &mut [WebContext], args: &str, ext_on: bool,
-                    window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Msg>) -> Option<WebView> {
-    let b = if cfg.motor_unico {
-        WebViewBuilder::new_with_web_context(&mut contexts[0]).with_profile_name(format!("conta{}", i + 1))
-    } else {
-        WebViewBuilder::new_with_web_context(&mut contexts[i])
-    };
-    let p = proxy.clone();
-    let r = b.with_url(format!("https://kick.com/{}", canal.to_lowercase()))
-        .with_bounds(rect(OFFSCREEN, 40, 480, 270))
-        .with_initialization_script_for_main_only(kick_script(&cfg.kick_canais, slot), true)
-        .with_additional_browser_args(args.to_string())
-        .with_browser_extensions_enabled(ext_on)
-        .with_ipc_handler(move |req| {
-            if let Some(html) = req.body().strip_prefix("kickdump:") {
-                let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(base_dir);
-                let f = dir.join(format!("diagnostico-kick-conta{}-{}.html", i + 1, slot + 1));
-                let r = std::fs::write(&f, html);
-                logf!("dump kick conta{}: {} bytes ({:?})", i + 1, html.len(), r.err());
-                return;
-            }
-            if let Some(j) = req.body().strip_prefix("kick:") {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) { let _ = p.send_event(Msg::KickStatus(i, v.to_string())); }
-            }
-        })
-        .build_as_child(window);
-    match r {
-        Ok(w) => { logf!("kick conta{}: janela {} ({}) criada", i + 1, slot + 1, canal); Some(w) }
-        Err(e) => { logf!("ERRO kick conta{}: {:?}", i + 1, e); None }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn make_kick_watchers(i: usize, cfg: &Config, contexts: &mut [WebContext], args: &str, ext_on: bool,
-                      window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Msg>) -> Vec<WebView> {
-    let first = cfg.kick_canais.first().cloned().unwrap_or_default();
-    make_kick_window(i, 0, &first, cfg, contexts, args, ext_on, window, proxy).into_iter().collect()
-}
 
 /// Lê o login da Twitch salvo no perfil da conta (cookies da twitch.tv).
 fn tw_creds(wv: &WebView) -> Option<(String, String)> {
@@ -1674,6 +1918,12 @@ fn main() {
         games.push(wv);
     }
 
+    // Logins de cada conta (Twitch: nick; Kick: logada?) — usados pela grade e pelas lives
+    let tw_ini: Vec<Option<(String, String)>> = games.iter().map(tw_creds).collect();
+    let mut twlog: Vec<Option<String>> = tw_ini.iter().map(|x| x.as_ref().map(|c| c.0.clone())).collect();
+    let mut kklog: Vec<bool> = games.iter().map(kick_logged).collect();
+    logf!("logins: twitch {:?} kick {:?}", twlog, kklog);
+
     // Painel da grade (cartões com as estatísticas de cada conta)
     let names0: Vec<String> = (0..cfg.contas.len()).map(|i| display_name(&cfg, &[], i)).collect();
     let dash = if cfg.motor_unico {
@@ -1681,7 +1931,7 @@ fn main() {
     } else {
         WebViewBuilder::new_with_web_context(&mut ui_ctx)
     }
-        .with_html(DASH_HTML.replace("__NAMES__", &serde_json::to_string(&names0).unwrap()).replace("__KICK__", if KICK { "true" } else { "false" }))
+        .with_html(DASH_HTML.replace("__NAMES__", &serde_json::to_string(&names0).unwrap()).replace("__TWI__", &serde_json::to_string(&twlog).unwrap()).replace("__KKI__", &serde_json::to_string(&kklog).unwrap()))
         .with_bounds(rect(OFFSCREEN, 40, 800, 600))
         .with_ipc_handler({
             let p = proxy.clone();
@@ -1713,8 +1963,8 @@ fn main() {
         logf!("twitch conta{}: iniciando como {}", i + 1, login);
         twitch::spawn(login, token, cfg.canais.clone(), move |st| { let _ = p.send_event(Msg::TwStatus(i, st)); })
     };
-    for (i, g) in games.iter().enumerate() {
-        if let Some((login, token)) = tw_creds(g) { tw[i] = Some(start_tw(i, login, token, &cfg)); }
+    if cfg.chat_twitch {
+        for (i, c) in tw_ini.into_iter().enumerate() { if let Some((login, token)) = c { tw[i] = Some(start_tw(i, login, token, &cfg)); } }
     }
     {
         let p = proxy.clone();
@@ -1730,20 +1980,20 @@ fn main() {
     let mut baixos: Vec<Vec<String>> = vec![Vec::new(); games.len()]; // aviso de bola/poção acabando
     let mut last_presence: Option<discord::Presence> = None;
     let (mut rpc_ticks, mut rpc_rot) = (0usize, 0usize);
+    let mut mem_ticks = 0usize; // medidor de RAM
+    let mut livesp: Option<WebView> = None; // painel 📺 Lives
 
-    // ---- Kick: janelas escondidas tocando a live (1 ou mais por conta)
-    let mut kk: Vec<Vec<WebView>> = (0..games.len()).map(|_| Vec::new()).collect();
+    // ---- Lives com vídeo (Twitch e Kick): páginas escondidas por conta, iguais para todas
+    let mut kk: Lives = (0..games.len()).map(|_| Vec::new()).collect();
+    let mut lst: LiveSt = (0..games.len()).map(|_| Default::default()).collect();
     let mut kkl: Option<(usize, WebView)> = None; // tela de login da Kick
-    let mut kshow: Option<usize> = None; // live da Kick trazida para a tela (👁 Ver)
-    for i in 0..games.len() {
-        if KICK && kick_logged(&games[i]) {
-            kk[i] = make_kick_watchers(i, &cfg, &mut contexts, &args, ext_on, &window, &proxy);
-        }
-    }
+    let mut kshow: Option<usize> = None; // live trazida para a tela (👁 Ver)
+    logf!("lives marcadas: {:?}", cfg.lives);
+    sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
 
     let mut nicks: Vec<Option<String>> = vec![None; games.len()];
     let mut lay = Layout { active: 0, grid: false };
-    apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first()))));
+    apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first().map(|x| &x.1)))));
 
     let _ = toolbar.evaluate_script(&format!("window.__dmode&&window.__dmode('{}')", cfg.discord_nick));
     logf!("entrando no loop");
@@ -1755,14 +2005,15 @@ fn main() {
             Event::WindowEvent { event: WindowEvent::Resized(_), .. }
             | Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { .. }, .. } => {
                 if let Some((_, r)) = &rotom { let _ = r.set_bounds(rotom_rect(&window)); }
-                apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first()))));
+                if let Some(r) = &livesp { let _ = r.set_bounds(lives_rect(&window)); }
+                apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first().map(|x| &x.1)))));
             }
             Event::UserEvent(m) => {
-                if !matches!(m, Msg::Stats(..) | Msg::Tick | Msg::TwStatus(..) | Msg::KickStatus(..)) { logf!("evento: {:?}", m); }
+                if !matches!(m, Msg::Stats(..) | Msg::Tick | Msg::TwStatus(..) | Msg::LiveStatus(..) | Msg::Mem(..) | Msg::TwLive(..)) { logf!("evento: {:?}", m); }
                 match m {
                     Msg::Tab(i) if i < games.len() => {
                         if rotom.as_ref().map_or(false, |r| r.0 != i) { rotom = None; let _ = toolbar.evaluate_script("window.__rotom&&window.__rotom(false)"); }
-                        twl = None; kkl = None; if let Some(k) = kshow.take() { if let Some(w) = kk.get(k).and_then(|v| v.first()) { let _ = w.set_bounds(rect(OFFSCREEN, 40, 480, 270)); } }
+                        twl = None; kkl = None; if let Some(k) = kshow.take() { if let Some(w) = kk.get(k).and_then(|v| v.first().map(|x| &x.1)) { let _ = w.set_bounds(rect(OFFSCREEN, 40, 480, 270)); } }
                         lay.active = i; lay.grid = false;
                         let _ = toolbar.evaluate_script(&format!("window.__drop&&window.__drop({},false);window.__top&&window.__top({},false)", i, i));
                         let _ = dash.evaluate_script(&format!("window.__clear&&window.__clear({});window.__clearTop&&window.__clearTop({})", i, i));
@@ -1773,7 +2024,7 @@ fn main() {
                     Msg::Reload(None) => { for g in &games { let _ = g.reload(); } }
                     Msg::DevTools => {
                         // 🐞 = salva um diagnóstico (cópia da página) ao lado do .exe; F12 dentro do jogo abre o DevTools
-                        for ws in &kk { for w in ws.iter().take(1) { let _ = w.evaluate_script("window.__hubDump&&window.__hubDump()"); } }
+                        for ws in &kk { for (_, w) in ws.iter() { let _ = w.evaluate_script("window.__hubDump&&window.__hubDump()"); } }
                         if lay.grid {
                             for g in &games { let _ = g.evaluate_script("window.__hubDump&&window.__hubDump()"); }
                         } else if let Some(g) = games.get(lay.active) {
@@ -1822,7 +2073,33 @@ fn main() {
                         }
                         return;
                     }
+                    Msg::Mem(procs) => {
+                        let mut donos: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+                        for (i, g) in games.iter().enumerate() { if let Some(id) = g.main_frame_id() { donos.insert(id, format!("conta{} ({})", i + 1, display_name(&cfg, &nicks, i))); } }
+                        for (i, v) in kk.iter().enumerate() { for (k, w) in v { if let Some(id) = w.main_frame_id() { donos.insert(id, format!("live conta{} {}", i + 1, k)); } } }
+                        if let Some(id) = toolbar.main_frame_id() { donos.insert(id, "barra".into()); }
+                        if let Some(id) = dash.main_frame_id() { donos.insert(id, "grade".into()); }
+                        if let Some(w) = &livesp { if let Some(id) = w.main_frame_id() { donos.insert(id, "painel lives".into()); } }
+                        if let Some((_, r)) = &rotom { if let Some(id) = r.main_frame_id() { donos.insert(id, "rotom".into()); } }
+                        if let Some((_, r)) = &twl { if let Some(id) = r.main_frame_id() { donos.insert(id, "login twitch".into()); } }
+                        if let Some((_, r)) = &kkl { if let Some(id) = r.main_frame_id() { donos.insert(id, "login kick".into()); } }
+                        let (txt, csv, total, tip) = relatorio_memoria(&procs, &donos, games.len());
+                        logf!("{}", txt.trim_end());
+                        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(base_dir);
+                        let f = dir.join("memoria.csv");
+                        let novo = !f.exists();
+                        if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+                            use std::io::Write;
+                            if novo { let _ = writeln!(fh, "minuto,total_mb,app_mb,motor_mb,conta1_mb,conta2_mb,conta3_mb,conta4_mb,lives_mb,extensoes_mb,interface_mb,outros_mb,processos,paginas_live,versao"); }
+                            let _ = writeln!(fh, "{},{},{}", csv, kk.iter().map(|v| v.len()).sum::<usize>(), VERSAO);
+                        }
+                        let gb = format!("{:.2} GB", total as f64 / 1073741824.0).replace('.', ",");
+                        let _ = toolbar.evaluate_script(&format!("window.__mem&&window.__mem({},{})",
+                            serde_json::to_string(&gb).unwrap_or_default(), serde_json::to_string(&tip).unwrap_or_default()));
+                        return;
+                    }
                     Msg::TaskMgr => {
+                        if cfg.motor_unico { pedir_memoria(&toolbar, &proxy); }
                         if let Some(g) = games.first() { if let Err(e) = g.open_task_manager() { logf!("ERRO task manager: {:?}", e); } }
                         return;
                     }
@@ -1847,6 +2124,9 @@ fn main() {
                     Msg::TwLogin(i) if i < games.len() => {
                         logf!("twitch conta{}: abrindo login", i + 1);
                         tw[i] = None; // derruba conexão antiga, se houver
+                        twlog[i] = None;
+                        sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
+                        push_lives(&dash, livesp.as_ref(), &kk, &lst);
                         // sai da Twitch neste perfil, para dar para entrar com outra conta
                         if let Ok(cs) = games[i].cookies_for_url("https://www.twitch.tv/") {
                             for c in cs.iter().filter(|c| c.domain().map_or(true, |d| d.contains("twitch.tv"))) { let _ = games[i].delete_cookie(c); }
@@ -1863,13 +2143,71 @@ fn main() {
                         }
                     }
                     Msg::TwLogin(_) => {}
-                    Msg::TwCancel => { twl = None; kkl = None; if let Some(k) = kshow.take() { if let Some(w) = kk.get(k).and_then(|v| v.first()) { let _ = w.set_bounds(rect(OFFSCREEN, 40, 480, 270)); } } }
-                    Msg::KickShow(i) => {
-                        if kk.get(i).map_or(false, |v| !v.is_empty()) { twl = None; kkl = None; kshow = Some(i); }
+                    Msg::TwCancel => { twl = None; kkl = None; if let Some(k) = kshow.take() { if let Some(w) = kk.get(k).and_then(|v| v.first().map(|x| &x.1)) { let _ = w.set_bounds(rect(OFFSCREEN, 40, 480, 270)); } } }
+                    Msg::LiveShow(i) => {
+                        if let Some(v) = kk.get_mut(i) {
+                            // mostra de preferência uma que já está tocando
+                            if let Some(j) = v.iter().position(|(k, _)| lst[i].get(k).and_then(|x| x.get("st")).and_then(|x| x.as_str()) == Some("ok")) { v.swap(0, j); }
+                            if !v.is_empty() { twl = None; kkl = None; livesp = None; let _ = toolbar.evaluate_script("window.__livesp&&window.__livesp(false)"); kshow = Some(i); }
+                        }
+                    }
+                    Msg::LiveStatus(i, k, v) => {
+                        if let Some(m) = lst.get_mut(i) { if kk[i].iter().any(|(x, _)| x == &k) { m.insert(k, v); } }
+                        push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                        return;
+                    }
+                    Msg::SetLives(v) => {
+                        let mut novo: Vec<String> = Vec::new();
+                        for k in v { if let Some((p, c)) = live_parts(&k) { let k = format!("{p}:{c}"); if !novo.contains(&k) { novo.push(k); } } }
+                        logf!("lives marcadas: {:?}", novo);
+                        cfg.lives = novo;
+                        save_config(&cfg);
+                        if let Some(k) = kshow.take() { if let Some(w) = kk.get(k).and_then(|v| v.first().map(|x| &x.1)) { let _ = w.set_bounds(rect(OFFSCREEN, 40, 480, 270)); } }
+                        sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
+                        push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                        return;
+                    }
+                    Msg::LivesPanel => {
+                        if livesp.take().is_some() { let _ = toolbar.evaluate_script("window.__livesp&&window.__livesp(false)"); return; }
+                        let data = serde_json::json!({
+                            "twitch": cfg.canais, "kick": cfg.kick_canais, "sel": cfg.lives,
+                            "ntw": twlog.iter().filter(|x| x.is_some()).count(), "nkk": kklog.iter().filter(|x| **x).count(),
+                        });
+                        let b = if cfg.motor_unico {
+                            WebViewBuilder::new_with_web_context(&mut contexts[0]).with_additional_browser_args(args.clone()).with_browser_extensions_enabled(ext_on)
+                        } else {
+                            WebViewBuilder::new_with_web_context(&mut ui_ctx)
+                        };
+                        let p = proxy.clone();
+                        let r = b.with_html(LIVES_HTML.replace("__DATA__", &data.to_string()))
+                            .with_bounds(lives_rect(&window))
+                            .with_ipc_handler(move |req| { if let Some(m) = parse_msg(req.body()) { let _ = p.send_event(m); } })
+                            .build_as_child(&window);
+                        match r {
+                            Ok(w) => {
+                                let _ = w.focus();
+                                livesp = Some(w);
+                                let _ = toolbar.evaluate_script("window.__livesp&&window.__livesp(true)");
+                                push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                                let (canais, p) = (cfg.canais.clone(), proxy.clone());
+                                let _ = std::thread::Builder::new().name("aovivo".into()).stack_size(256 * 1024).spawn(move || {
+                                    if let Some(l) = twitch_ao_vivo(&canais) { let _ = p.send_event(Msg::TwLive(l)); }
+                                });
+                            }
+                            Err(e) => logf!("ERRO painel lives: {:?}", e),
+                        }
+                        return;
+                    }
+                    Msg::TwLive(l) => {
+                        if let Some(w) = &livesp { let _ = w.evaluate_script(&format!("window.__aovivo&&window.__aovivo('twitch',{})", serde_json::to_string(&l).unwrap())); }
+                        return;
                     }
                     Msg::KickLogin(i) if KICK && i < games.len() => {
                         logf!("kick conta{}: abrindo login", i + 1);
-                        kk[i].clear();
+                        kklog[i] = false;
+                        let _ = dash.evaluate_script(&format!("window.__kk&&window.__kk({},false)", i));
+                        sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
+                        push_lives(&dash, livesp.as_ref(), &kk, &lst);
                         let b = if cfg.motor_unico {
                             WebViewBuilder::new_with_web_context(&mut contexts[0]).with_profile_name(format!("conta{}", i + 1))
                         } else {
@@ -1881,31 +2219,15 @@ fn main() {
                         }
                     }
                     Msg::KickLogin(_) => {}
-                    Msg::KickStatus(i, st) => {
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&st) {
-                            if let (Some(lives), Some(ws)) = (v.get("lives").and_then(|x| x.as_array()), kk.get_mut(i)) {
-                                let lives: Vec<String> = lives.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-                                let max = if cfg.kick_max == 0 { usize::MAX } else { cfg.kick_max };
-                                let want = lives.len().min(max).max(1); // o gerente (janela 1) fica sempre
-                                // fecha as que sobraram
-                                while ws.len() > want { ws.pop(); logf!("kick conta{}: fechou uma live (agora {})", i + 1, ws.len()); }
-                                // manda cada janela para o seu canal (janela k -> live k)
-                                for (k, w) in ws.iter().enumerate().skip(1) {
-                                    if let Some(c) = lives.get(k) { let _ = w.evaluate_script(&format!("window.__hubKickGo&&window.__hubKickGo({})", serde_json::to_string(c).unwrap())); }
-                                }
-                                // abre as que faltam
-                                for k in ws.len()..want {
-                                    if let Some(c) = lives.get(k) {
-                                        if let Some(w) = make_kick_window(i, k, c, &cfg, &mut contexts, &args, ext_on, &window, &proxy) { ws.push(w); }
-                                    }
-                                }
-                                let _ = dash.evaluate_script(&format!("window.__kkN&&window.__kkN({},{})", i, ws.len()));
-                            }
-                        }
-                        let _ = dash.evaluate_script(&format!("window.__kk&&window.__kk({},{})", i, st));
-                        return;
-                    }
                     Msg::Tick => {
+                        mem_ticks += 1; // Tick = 2 s
+                        if cfg.motor_unico && (mem_ticks == 30 || (mem_ticks > 30 && (mem_ticks - 30) % 150 == 0)) { pedir_memoria(&toolbar, &proxy); }
+                        if livesp.is_some() && mem_ticks % 60 == 0 {
+                            let (canais, p) = (cfg.canais.clone(), proxy.clone());
+                            let _ = std::thread::Builder::new().name("aovivo".into()).stack_size(256 * 1024).spawn(move || {
+                                if let Some(l) = twitch_ao_vivo(&canais) { let _ = p.send_event(Msg::TwLive(l)); }
+                            });
+                        }
                         if let Some(tx) = &rpc {
                             rpc_ticks += 1;
                             let passo = (cfg.discord_intervalo.max(10) / 2) as usize; // Tick = 2 s
@@ -1926,7 +2248,10 @@ fn main() {
                         if let Some(i) = kick_ok {
                             kkl = None;
                             logf!("kick conta{}: logada", i + 1);
-                            kk[i] = make_kick_watchers(i, &cfg, &mut contexts, &args, ext_on, &window, &proxy);
+                            kklog[i] = true;
+                            let _ = dash.evaluate_script(&format!("window.__kk&&window.__kk({},true)", i));
+                            sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
+                            push_lives(&dash, livesp.as_ref(), &kk, &lst);
                             apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, None);
                             return;
                         }
@@ -1935,13 +2260,17 @@ fn main() {
                         match found {
                             Some((i, (login, token))) => {
                                 twl = None; // fecha e libera a memória da tela de login
-                                tw[i] = Some(start_tw(i, login, token, &cfg));
+                                logf!("twitch conta{}: logada como {}", i + 1, login);
+                                let _ = dash.evaluate_script(&format!("window.__tw&&window.__tw({},{})", i, serde_json::to_string(&login).unwrap()));
+                                twlog[i] = Some(login.clone());
+                                if cfg.chat_twitch { tw[i] = Some(start_tw(i, login, token, &cfg)); }
+                                sync_lives(&mut kk, &mut lst, &cfg, &twlog, &kklog, &mut contexts, &args, ext_on, &window, &proxy);
+                                push_lives(&dash, livesp.as_ref(), &kk, &lst);
                             }
                             None => return,
                         }
                     }
                     Msg::TwStatus(i, st) => {
-                        let _ = dash.evaluate_script(&format!("window.__tw&&window.__tw({},{})", i, st));
                         if st.contains("\"auth\"") || st.contains("\"caiu\"") { logf!("twitch conta{}: {}", i + 1, st); }
                         return;
                     }
@@ -2013,7 +2342,7 @@ fn main() {
                     }
                     Msg::OpenConfig => { let _ = std::process::Command::new("explorer").arg(base_dir()).spawn(); }
                 }
-                apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first()))));
+                apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first().map(|x| &x.1)))));
             }
             _ => {}
         }

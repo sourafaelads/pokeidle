@@ -1380,8 +1380,114 @@ pub fn browser_extension_id(folder: &str) -> Option<String> {
   EXT_IDS.lock().ok().and_then(|m| m.get(folder).cloned())
 }
 
+/// patch PokeIdle Hub: um processo do motor, com a RAM e as páginas/frames que ele carrega.
+#[derive(Debug, Clone, Default)]
+pub struct ProcMem {
+  pub pid: u32,
+  /// browser, renderer, gpu, utility, ...
+  pub kind: String,
+  /// RAM privada em uso (o que o Gerenciador de Tarefas mostra), em bytes
+  pub private_ws: u64,
+  /// memória comprometida (privada), em bytes
+  pub commit: u64,
+  /// (id do frame raiz, endereço do frame) de cada frame que roda neste processo
+  pub frames: Vec<(u32, String)>,
+}
+
+/// patch PokeIdle Hub: RAM de um processo pelo pid (private working set, commit).
+pub fn process_memory(pid: u32) -> (u64, u64) {
+  use windows::Win32::System::{ProcessStatus::*, Threading::*};
+  unsafe {
+    let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return (0, 0) };
+    let mut c = PROCESS_MEMORY_COUNTERS_EX2::default();
+    c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    let ok = K32GetProcessMemoryInfo(h, &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, c.cb).as_bool();
+    let _ = CloseHandle(h);
+    if ok { (c.PrivateWorkingSetSize as u64, c.PrivateUsage as u64) } else { (0, 0) }
+  }
+}
+
+fn kind_name(k: COREWEBVIEW2_PROCESS_KIND) -> &'static str {
+  match k {
+    COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser",
+    COREWEBVIEW2_PROCESS_KIND_RENDERER => "renderer",
+    COREWEBVIEW2_PROCESS_KIND_UTILITY => "utility",
+    COREWEBVIEW2_PROCESS_KIND_GPU => "gpu",
+    COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER => "sandbox",
+    COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN => "plugin",
+    COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER => "broker",
+    _ => "outro",
+  }
+}
+
+unsafe fn frame_root(f: &ICoreWebView2FrameInfo) -> (u32, String) {
+  let mut src = PWSTR::null();
+  let url = if f.Source(&mut src).is_ok() { take_pwstr(src) } else { String::new() };
+  let mut cur = f.clone();
+  let mut id = 0u32;
+  for _ in 0..16 {
+    let Ok(f2) = cur.cast::<ICoreWebView2FrameInfo2>() else { break };
+    let _ = f2.FrameId(&mut id);
+    match f2.ParentFrameInfo() {
+      Ok(p) => cur = p,
+      Err(_) => break,
+    }
+  }
+  (id, url)
+}
+
 /// Public APIs
 impl InnerWebView {
+  /// (patch PokeIdle Hub) id do frame principal desta página (para saber de quem é cada processo).
+  pub fn main_frame_id(&self) -> Option<u32> {
+    unsafe {
+      let w = self.webview.cast::<ICoreWebView2_20>().ok()?;
+      let mut id = 0u32;
+      w.FrameId(&mut id).ok()?;
+      Some(id)
+    }
+  }
+
+  /// (patch PokeIdle Hub) Lista os processos do motor com a RAM de cada um. Chama `f` depois (na thread da janela).
+  pub fn process_report(&self, f: Box<dyn FnOnce(Vec<ProcMem>)>) -> Result<()> {
+    unsafe {
+      let env = self.env.cast::<ICoreWebView2Environment13>()?;
+      let mut f = Some(f);
+      let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |_, list| {
+        let mut out = Vec::new();
+        if let Some(list) = list {
+          let mut n = 0u32;
+          let _ = list.Count(&mut n);
+          for i in 0..n {
+            let Ok(x) = list.GetValueAtIndex(i) else { continue };
+            let Ok(pi) = x.ProcessInfo() else { continue };
+            let (mut pid, mut k) = (0i32, COREWEBVIEW2_PROCESS_KIND_BROWSER);
+            let _ = pi.ProcessId(&mut pid);
+            let _ = pi.Kind(&mut k);
+            let (private_ws, commit) = process_memory(pid as u32);
+            let mut frames = Vec::new();
+            if let Ok(fc) = x.AssociatedFrameInfos() {
+              let mut it_ok = BOOL(0);
+              if let Ok(it) = fc.GetIterator() {
+                let _ = it.HasCurrent(&mut it_ok);
+                while it_ok.as_bool() {
+                  if let Ok(fi) = it.GetCurrent() { frames.push(frame_root(&fi)); }
+                  if it.MoveNext(&mut it_ok).is_err() { break; }
+                }
+              }
+            }
+            out.push(ProcMem { pid: pid as u32, kind: kind_name(k).to_string(), private_ws, commit, frames });
+          }
+        }
+        if let Some(f) = f.take() { f(out); }
+        Ok(())
+      }));
+      env.GetProcessExtendedInfos(&handler)?;
+    }
+    Ok(())
+  }
+
+
   pub fn id(&self) -> crate::WebViewId {
     &self.id
   }
