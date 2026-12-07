@@ -31,10 +31,9 @@ body:
       label: Parte do app
       options:
         - Grade / painel
-        - Twitch / bônus
-        - Kick
+        - Lives (Twitch / Kick)
         - Discord
-        - Extensões (/hunt, Rotom)
+        - Extensões (/hunt, Rotom, Smart Market)
         - Barra / atalhos
         - Desempenho / RAM
         - Outro

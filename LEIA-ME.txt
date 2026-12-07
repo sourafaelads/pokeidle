@@ -1,14 +1,13 @@
-PokeIdle Hub (v0.43)
+PokeIdle Hub (v0.50)
 ====================
 Site, novidades e código: https://github.com/sourafaelads/pokeidle
 
 Um app leve (Rust + motor do Edge/WebView2) que roda as 4 contas do PokeIdle
-numa janela só, fora do seu navegador de trabalho, com painel, Twitch e Discord.
+numa janela só, fora do seu navegador de trabalho, com painel, lives da Twitch/Kick e Discord.
 
 ARQUIVOS DESTA PASTA
-  PokeIdleHub.exe        versão principal (SEM Kick) — use esta
-  PokeIdleHub-Kick.exe   mesma coisa + lives da Kick (pesa ~500 MB por live)
-                         -> NUNCA abra as duas ao mesmo tempo (usam os mesmos logins)
+  PokeIdleHub.exe        o app (Twitch e Kick no mesmo programa)
+                         (o antigo PokeIdleHub-Kick.exe não existe mais — pode apagar)
   WebView2Loader.dll     precisa ficar junto do .exe
   log.txt                (criado ao usar) registro de diagnóstico, sem senhas nem tokens
 
@@ -16,7 +15,9 @@ PRIMEIRO USO
   1. Abra o PokeIdleHub.exe (se o Windows avisar: "Mais informações" > "Executar assim mesmo").
   2. Faça login em cada aba (1 a 4) — espere o ✓ da Cloudflare antes de clicar em Entrar.
      Cada aba precisa de uma conta DIFERENTE (conta repetida = uma pausa a outra).
-  3. Na ▦ Grade, clique em "Conectar Twitch" em cada cartão e entre com a Twitch daquele alt.
+  3. Na ▦ Grade, clique em "Conectar" (Twitch e/ou Kick) em cada cartão e entre com a
+     conta vinculada àquele alt dentro do jogo.
+  4. Clique em 📺 Lives e marque quais lives quer assistir (vem tudo desmarcado).
   Daí em diante tudo abre e conecta sozinho.
 
 BARRA DE CIMA
@@ -25,10 +26,12 @@ BARRA DE CIMA
   📷 @sourafaelads Instagram do autor (some com "mostrar_insta": false)
   ⬆ Nova versão   aparece quando sai versão nova no GitHub
   ▦ Grade         painel com as 4 contas lado a lado
+  📺 Lives        escolhe quais lives da Twitch e da Kick ficam ligadas
   🎯 Rotom        Cockpit da Rotom Sniper da conta aberta (Ctrl+P)
   ↻ Todas         recarrega todas as contas
   Discord: ...    como o nick aparece no Discord: mostrar / borrar / esconder
-  📊              RAM e CPU de cada página (gerenciador do motor)
+  📊 x,xx GB      RAM do app (passe o mouse: por conta, lives, extensões; clique: gerenciador)
+                  histórico em memoria.csv, ao lado do .exe
   🐞              salva uma cópia das páginas para diagnóstico
   ⚙               abre a pasta de configuração (config.json)
 
@@ -37,7 +40,8 @@ ATALHOS
 
 GRADE (cada cartão)
   - Nick, hunt atual, bônus de XP, tempo de sessão
-  - Twitch: conectada · 14/14 canais  (botão Trocar conta)
+  - Twitch e Kick conectadas (botões Conectar / Trocar)
+  - Lives que a conta está assistindo (✓ = tocando, offline, …) e 👁 Ver
   - Bônus ativos (VIP, Boost Guild, Twitch...)
   - Barras: Treinador e Pokémon em campo (nível, XP, "upa em X", HP)
   - XP Treinador, XP Pokémon, Lucro, Abates, Capturas — contando segundo a segundo
@@ -47,18 +51,19 @@ GRADE (cada cartão)
     "Mesma conta da aba X"
   Clique no cartão para abrir a conta.
 
-TWITCH (bônus por live)
-  O app entra no CHAT dos canais oficiais com a conta da Twitch de cada alt.
-  Sem vídeo: poucos MB no total. O jogo leva alguns minutos para reconhecer.
-  IMPORTANTE: a Twitch conectada no cartão tem que ser a MESMA vinculada àquela
-  conta dentro do jogo ("Conta vinculada: ..."). Duas contas não podem usar a
-  mesma Twitch.
+LIVES (bônus por live) — Twitch e Kick
+  O jogo só conta quem está com o VÍDEO rodando. Marque no 📺 Lives as que quiser:
+  cada conta conectada assiste as marcadas escondida, sem som e na menor qualidade.
+  Cada live marcada pesa uns 300-500 MB POR CONTA (4 contas = 4 páginas).
+  Live offline espera e entra sozinha; se tiver raid, o app volta pro canal.
+  IMPORTANTE: a Twitch/Kick conectada no cartão tem que ser a MESMA vinculada
+  àquela conta dentro do jogo. Duas contas não podem usar a mesma Twitch.
 
 DISCORD (Rich Presence)
   Com o Discord aberto no PC, aparece "Jogando Idle Hub" com o Pokémon em campo,
   nick e nível, quem está enfrentando e o tempo de sessão — uma conta por minuto.
 
-EXTENSÕES (/hunt e Rotom Sniper)
+EXTENSÕES (/hunt, Rotom Sniper e Smart Market)
   Se estiverem instaladas no Brave/Chrome/Edge, o app copia e carrega em todas
   as contas sozinho (feche e abra o app depois de instalar).
 
@@ -71,7 +76,10 @@ ONDE FICAM OS DADOS
 
 CONFIG.JSON (feche o app antes de editar)
   "contas"             nomes manuais das abas ("Conta 1" = usar o nick)
-  "canais"             canais da Twitch (os padrão do app são somados sozinhos)
+  "lives"              lives ligadas, ex.: ["twitch:matta","kick:rodil"] (mais fácil pelo 📺 Lives)
+  "canais"             canais da Twitch do painel (os padrão do app são somados sozinhos)
+  "kick_canais"        canais da Kick do painel
+  "chat_twitch"        true = entrar também no chat da Twitch (modo antigo) — padrão false
   "discord"            true/false — mostrar no Discord
   "discord_nick"       "mostrar" | "borrar" | "esconder"
   "discord_emoji"      emoji antes do nick (ex.: "🧢", "" = nenhum)
@@ -84,9 +92,6 @@ CONFIG.JSON (feche o app antes de editar)
   "alerta_pocao"       o mesmo para as poções (padrão 10000)
   "mostrar_insta"      true/false — botão do Instagram na barra
   "repo_github"        onde procurar versão nova ("" = não procurar)
-  Só na versão com Kick:
-  "kick_canais"        canais da Kick
-  "kick_max"           lives da Kick por conta (padrão 1; 0 = todas ao vivo)
 
 SEUS DADOS
   NÃO compartilhe a pasta %LOCALAPPDATA%\PokeIdleHub — ela tem suas contas logadas.

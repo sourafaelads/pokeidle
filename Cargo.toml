@@ -3,8 +3,6 @@ name = "pokeidle-hub"
 version = "0.50.0"
 edition = "2021"
 
-[features]
-kick = []
 
 [dependencies]
 wry = { version = "0.53", features = ["devtools"] }

@@ -40,20 +40,16 @@ body:
     id: versao
     attributes:
       label: Versão do app
-      description: Está na primeira linha do log.txt (ex.: "inicio v0.37 (sem Kick)").
-      placeholder: "v0.37"
+      description: Está na primeira linha do log.txt (ex.: "inicio v0.50").
+      placeholder: "v0.50"
     validations:
       required: true
 
-  - type: dropdown
-    id: exe
+  - type: input
+    id: lives
     attributes:
-      label: Qual executável?
-      options:
-        - PokeIdleHub.exe (padrão)
-        - PokeIdleHub-Kick.exe
-    validations:
-      required: true
+      label: Lives marcadas no 📺 Lives
+      placeholder: "Ex.: 1 da Twitch (matta) + 1 da Kick (rodil), ou nenhuma"
 
   - type: dropdown
     id: windows

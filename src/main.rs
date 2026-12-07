@@ -1806,7 +1806,7 @@ fn push_name(toolbar: &WebView, dash: &WebView, i: usize, name: &str) {
 fn main() {
     log_init();
     std::panic::set_hook(Box::new(|info| { logf!("PANICO: {}", info); }));
-    logf!("inicio v{}{}", VERSAO, if KICK { " (com Kick)" } else { " (sem Kick)" });
+    logf!("inicio v{}", VERSAO);
     let mut cfg = load_config();
     logf!("config ok: {} contas, url={}", cfg.contas.len(), cfg.url);
     let base = base_dir();
