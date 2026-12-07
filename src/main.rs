@@ -98,6 +98,9 @@ struct Config {
     /// Entrar também no chat da Twitch (modo antigo, sem vídeo). Padrão: desligado
     #[serde(default)]
     chat_twitch: bool,
+    /// Partes da grade escondidas pelo ✏️ Personalizar (ex.: "best", "stat:xp treinador", "imgs")
+    #[serde(default)]
+    grade_oculta: Vec<String>,
 }
 
 fn dez_mil() -> u64 { 10_000 }
@@ -319,6 +322,7 @@ impl Default for Config {
             alerta_pocao: dez_mil(),
             lives: Vec::new(),
             chat_twitch: false,
+            grade_oculta: Vec::new(),
         }
     }
 }
@@ -821,6 +825,7 @@ enum Msg {
     LiveStatus(usize, String, serde_json::Value),
     SetLives(Vec<String>),
     Acao(usize, String),
+    GradeOculta(Vec<String>),
     AcaoRes(usize, serde_json::Value),
     LivesPanel,
     TwLive(Vec<String>),
@@ -860,6 +865,7 @@ fn parse_msg(s: &str) -> Option<Msg> {
     if s == "rotom" { return Some(Msg::Rotom); }
     if s == "insta" { return Some(Msg::Insta); }
     if s == "livespanel" { return Some(Msg::LivesPanel); }
+    if let Some(j) = s.strip_prefix("gradeoculta:") { return serde_json::from_str::<Vec<String>>(j).ok().map(Msg::GradeOculta); }
     if let Some(r) = s.strip_prefix("acao:") {
         let (i, a) = r.split_once(':')?;
         if a == "reset" || a == "vender" { return i.parse().ok().map(|i| Msg::Acao(i, a.to_string())); }
@@ -1542,6 +1548,16 @@ html,body{margin:0;height:100%;background:#140f13;color:#eee;font:14px 'Segoe UI
 .best .lbl{font-size:11px;letter-spacing:.04em;color:#a58ea0;text-transform:uppercase}
 .off{color:#a58ea0;margin:auto;text-align:center;line-height:1.6}
 .age{font-size:11px;color:#6f5f69}
+.ed{position:relative;outline:1px dashed #7b4fd6;outline-offset:2px;border-radius:6px}
+.off-ed{opacity:.35}
+.off-ed>*:not(.edx){filter:grayscale(1)}
+.edx{position:absolute;top:-8px;right:-8px;z-index:5;width:20px;height:20px;border-radius:50%;border:0;background:#e05a5a;color:#fff;font:700 12px/20px 'Segoe UI',sans-serif;padding:0;cursor:pointer;opacity:1!important;filter:none!important}
+.off-ed>.edx{background:#3fbf55}
+#edb{position:fixed;right:14px;bottom:14px;z-index:20;border:1px solid #4b3642;background:#2a1d25;color:#d8c7d2;border-radius:18px;padding:6px 12px;font:600 12px 'Segoe UI',sans-serif;cursor:pointer;opacity:.55}
+#edb:hover{opacity:1}
+#edbar{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:20;display:flex;gap:8px;align-items:center;background:#1b1418;border:1px solid #7b4fd6;border-radius:12px;padding:8px 12px;box-shadow:0 6px 24px #0008;font-size:12px;color:#d8c7d2;white-space:nowrap}
+#edbar button{border:1px solid #4b3642;background:#2a1d25;color:#e8dfe6;border-radius:6px;padding:4px 10px;font:600 12px 'Segoe UI',sans-serif;cursor:pointer}
+#edbar .ok{background:#7b4fd6;border-color:#7b4fd6;color:#fff}
 </style></head><body><div id="g"></div><script>
 var NAMES=__NAMES__, DATA=[], SEEN=[], BASE=[], ALERT=[], TW=__TWI__, KK=__KKI__, LV=[];
 function sdSprite(n){ var id=String(n||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/♀/g,'f').replace(/♂/g,'m').replace(/[^a-z0-9]/g,''); return id?'https://play.pokemonshowdown.com/sprites/ani/'+id+'.gif':''; }
@@ -1631,32 +1647,63 @@ function bestFinal(b){ if(!b||!b.fin) return null; var f=function(t){return pars
   var m=null; b.fin.forEach(function(x){ var v=f(x.n); if(!m||v>m.v) m={v:v, t:b.name+' → '+x.nome+' '+x.n}; }); return m; }
 function foundSig(d){ if(!d||!d.found) return null; var t=0; d.found.forEach(function(x){ if(!x.shiny) t+=parseInt(String(x.c).replace(/\D+/g,''),10)||0; }); return t; }
 var g=document.getElementById('g');
+// ---------- ✏️ Personalizar: esconder partes da grade (vale para todos os cartões; fica salvo no config.json) ----------
+var OCULTA=new Set(__OCULTA__), EDIT=false;
+function renderAll(){ for(var k=0;k<NAMES.length;k++) render(k); }
+function salvarOculta(){ window.ipc.postMessage('gradeoculta:'+JSON.stringify(Array.from(OCULTA))); }
+function sec(key,node,label){
+  if(!node) return null;
+  var off=OCULTA.has(key);
+  if(!EDIT) return off?null:node;
+  node.classList.add('ed'); if(off) node.classList.add('off-ed');
+  var x=el('button','edx',off?'+':'✕'); x.title=(off?'Mostrar: ':'Esconder: ')+label;
+  x.onclick=function(e){ e.stopPropagation(); if(OCULTA.has(key)) OCULTA.delete(key); else OCULTA.add(key); salvarOculta(); renderAll(); edBar(); };
+  node.appendChild(x); return node;
+}
+function add(par,key,node,label){ var n=sec(key,node,label); if(n) par.appendChild(n); return n; }
+function semImg(){ return OCULTA.has('imgs'); }
+function edBar(){
+  var b=document.getElementById('edbar'); if(b) b.remove();
+  var eb=document.getElementById('edb'); if(!eb){ eb=el('button',null,'✏️ Personalizar'); eb.id='edb'; eb.title='Esconder partes da grade (deixa mais leve e limpa)'; eb.onclick=function(){ EDIT=true; renderAll(); edBar(); }; document.body.appendChild(eb); }
+  eb.style.display=EDIT?'none':'';
+  if(!EDIT) return;
+  b=el('div'); b.id='edbar';
+  b.appendChild(el('span',null,'✕ esconde · + mostra de volta · vale para todas as contas'));
+  var im=el('button',null,semImg()?'🖼 Imagens: desligadas':'🖼 Imagens: ligadas'); im.title='Sem as imagens dos Pokémon e dos itens (mais leve)';
+  im.onclick=function(){ if(semImg()) OCULTA.delete('imgs'); else OCULTA.add('imgs'); salvarOculta(); renderAll(); edBar(); }; b.appendChild(im);
+  var lv=el('button',null,'⚡ Ultra leve'); lv.title='Esconde tudo que não é número: imagens, capturas, achados, contas, lives e bônus';
+  lv.onclick=function(){ ['imgs','best','prev','achados','contas','lives','bon','acts','bar:hp'].forEach(function(k){OCULTA.add(k);}); salvarOculta(); renderAll(); edBar(); }; b.appendChild(lv);
+  var rs=el('button',null,'Mostrar tudo'); rs.onclick=function(){ OCULTA.clear(); salvarOculta(); renderAll(); edBar(); }; b.appendChild(rs);
+  var ok=el('button','ok','✓ Pronto'); ok.onclick=function(){ EDIT=false; renderAll(); edBar(); }; b.appendChild(ok);
+  document.body.appendChild(b);
+}
+setTimeout(edBar,0);
 function el(t,c,txt){var e=document.createElement(t); if(c) e.className=c; if(txt!=null) e.textContent=txt; return e;}
 function render(i){
   var c=document.getElementById('c'+i);
-  if(!c){ c=el('div','c'); c.id='c'+i; c.onclick=function(){window.ipc.postMessage('tab:'+i)}; g.appendChild(c); }
+  if(!c){ c=el('div','c'); c.id='c'+i; c.onclick=function(){ if(!EDIT) window.ipc.postMessage('tab:'+i); }; g.appendChild(c); }
   c.textContent='';
   var d=DATA[i]||{};
   c.classList.toggle('alert',!!ALERT[i]);
   c.classList.toggle('kicked',!!(d.kick));
   var h=el('div','h'); h.appendChild(el('span','num',String(i+1))); h.appendChild(el('span','nick',NAMES[i]||('Conta '+(i+1))));
-  if(d.hunt) h.appendChild(el('span','hunt',d.hunt));
+  if(d.hunt) add(h,'hunt',el('span','hunt',d.hunt),'onde está caçando');
   h.appendChild(el('span','sp'));
-  if(ALERT[i]) h.appendChild(el('span','newdrop','★ Novo drop raro!'));
-  if(d.bonus) h.appendChild(el('span','bonus','XP '+d.bonus));
-  if(d.timer){ var tme=el('span','tm',d.timer); tme.setAttribute('data-sec',String(tsec(d.timer))); tme.setAttribute('data-t0',String(SEEN[i]||Date.now())); h.appendChild(tme); }
-  if(d.ok) h.appendChild(actBtns(i,d));
+  if(ALERT[i]) add(h,'avisos',el('span','newdrop','★ Novo drop raro!'),'avisos de drop e de itens acabando');
+  if(d.bonus) add(h,'bonusxp',el('span','bonus','XP '+d.bonus),'bônus de XP total');
+  if(d.timer){ var tme=el('span','tm',d.timer); tme.setAttribute('data-sec',String(tsec(d.timer))); tme.setAttribute('data-t0',String(SEEN[i]||Date.now())); add(h,'timer',tme,'tempo de sessão'); }
+  if(d.ok) add(h,'acts',actBtns(i,d),'botões Reset e Vender depot');
   c.appendChild(h);
-  if(LOW[i]&&LOW[i].length) c.appendChild(el('div','lowb','🎒 Acabando: '+LOW[i].join(' · ')));
+  if(LOW[i]&&LOW[i].length) add(c,'avisos',el('div','lowb','🎒 Acabando: '+LOW[i].join(' · ')),'avisos de drop e de itens acabando');
   if(d.kick) c.appendChild(el('div','warn','⚠ Conta desconectada: aberta em outro lugar. O farm desta conta pode ter parado. Clique para abrir.'));
   var dup=[]; NAMES.forEach(function(n,j){ if(j!==i && n && n===NAMES[i] && !/^Conta \d+$/.test(n)) dup.push(j+1); });
   if(dup.length) c.appendChild(el('div','warn','⚠ Mesma conta da aba '+dup.join(', ')+': uma derruba a outra. Entre com outro alt numa delas.'));
-  c.appendChild(contasLine(i));
-  c.appendChild(livesLine(i));
+  add(c,'contas',contasLine(i),'Twitch e Kick conectadas');
+  add(c,'lives',livesLine(i),'lives assistindo');
   if(d.bon&&d.bon.length){
     var bn=el('div','bon');
     d.bon.forEach(function(t){ bn.appendChild(el('span','chip'+(/conectar|vincular|ativar|assista/i.test(t)?' dim':''),t)); });
-    c.appendChild(bn);
+    add(c,'bon',bn,'bônus ativos (VIP, Guild, Twitch…)');
   }
   var bars=el('div','bars');
   function num(x){return parseFloat(String(x).replace(/\./g,'').replace(',','.'))||0;}
@@ -1681,10 +1728,10 @@ function render(i){
   }
   var eT=eta(stat(/treinador/i), d.pl&&d.pl.xp), eP=eta(stat(/pok[eé]mon/i), d.pk&&d.pk.xp);
   var sT=stat(/treinador/i), sP=stat(/pok[eé]mon/i);
-  if(d.pl) bars.appendChild(bar('Treinador Nv '+(d.pl.lvl||'?')+(eT?' · upa em '+eT:''),d.pl.xp,'xp',sT?pnum(sT.r):0));
+  if(d.pl) add(bars,'bar:treinador',bar('Treinador Nv '+(d.pl.lvl||'?')+(eT?' · upa em '+eT:''),d.pl.xp,'xp',sT?pnum(sT.r):0),'barra do Treinador');
   if(d.pk){
-    bars.appendChild(bar((d.pk.name||'Pokémon')+' Nv '+(d.pk.lvl||'?')+(eP?' · upa em '+eP:''),d.pk.xp,'xp',sP?pnum(sP.r):0));
-    if(d.pk.hp){ var hpw=bar((d.pk.name||'Pokémon')+' · HP',d.pk.hp,'hp'); bars.appendChild(hpw); }
+    add(bars,'bar:pokemon',bar((d.pk.name||'Pokémon')+' Nv '+(d.pk.lvl||'?')+(eP?' · upa em '+eP:''),d.pk.xp,'xp',sP?pnum(sP.r):0),'barra do Pokémon');
+    if(d.pk.hp){ add(bars,'bar:hp',bar((d.pk.name||'Pokémon')+' · HP',d.pk.hp,'hp'),'barra de HP'); }
   }
   if(bars.children.length) c.appendChild(bars);
   if(!d.ok){
@@ -1700,13 +1747,13 @@ function render(i){
     if(s.r && !/captura/i.test(s.l)){ vv.setAttribute('data-base',String(pnum(s.v))); vv.setAttribute('data-rate',String(pnum(s.r))); vv.setAttribute('data-t0',String(SEEN[i]||Date.now())); }
     b.appendChild(vv);
     if(s.r) b.appendChild(el('div','r',s.r)); if(s.x||s.s) b.appendChild(el('div','x',s.s||''));
-    st.appendChild(b);
+    add(st,'stat:'+String(s.l).toLowerCase(),b,s.l);
   });
-  c.appendChild(st);
+  if(st.children.length) c.appendChild(st);
   setTimeout(function(){ st.querySelectorAll('.v,.r').forEach(fit); },0);
   function capLine(x,cls,label){
     var bc=el('div',cls); bc.appendChild(el('span','lbl',label));
-    var bsrc=/prev/.test(cls)?'':(x.img||sdSprite(x.name)); if(bsrc){var bim=document.createElement('img'); bim.src=bsrc; bim.onerror=function(){this.remove()}; bc.appendChild(bim);}
+    var bsrc=/prev/.test(cls)||semImg()?'':(x.img||sdSprite(x.name)); if(bsrc){var bim=document.createElement('img'); bim.src=bsrc; bim.onerror=function(){this.remove()}; bc.appendChild(bim);}
     // destaque = nota na última etapa (quando já calculada); a nota atual fica pequena ao lado
     var fl=null; if(x.fin){ if(x.fin.length){ x.fin.forEach(function(f){ var v=num(f.n); if(!fl||v>fl.v) fl={v:v,nome:(f.mega&&!/^mega/i.test(f.nome)?'Mega ':'')+f.nome,n:f.n}; }); } else fl={v:num(x.n),nome:x.name,n:x.n}; }
     if(fl&&fl.nome!==x.name){
@@ -1728,9 +1775,9 @@ function render(i){
     return bc;
   }
   if(d.best&&d.best.n){
-    var bw=el('div','bestw'); bw.appendChild(capLine(d.best,'best','Melhor captura'));
-    if(d.prev&&d.prev.n) bw.appendChild(capLine(d.prev,'best prev','Última melhor'));
-    c.appendChild(bw);
+    var bw=el('div','bestw'); add(bw,'best',capLine(d.best,'best','Melhor captura'),'Melhor captura');
+    if(d.prev&&d.prev.n) add(bw,'prev',capLine(d.prev,'best prev','Última melhor'),'Última melhor captura');
+    if(bw.children.length) c.appendChild(bw);
   }
   var row=el('div','row');
   if(d.found&&d.found.length){
@@ -1739,10 +1786,10 @@ function render(i){
       if(x.shiny){ var sh=el('div','i shy'); sh.title=x.n||''; sh.appendChild(el('span','sx','✨'));
         sh.appendChild(el('span','sl',/vistos/i.test((x.campo||'')+(x.n||''))?'shiny vistos':'shiny pegos')); sh.appendChild(el('span',null,x.c)); fd.appendChild(sh); return; }
       var b=el('div','i'); b.title=x.n||'';
-      if(x.img){var im=document.createElement('img'); im.src=x.img; b.appendChild(im);}
+      if(x.img&&!semImg()){var im=document.createElement('img'); im.src=x.img; b.appendChild(im);} else if(semImg()) b.appendChild(el('span',null,(x.n||'').split(' ')[0]+' '));
       b.appendChild(el('span',null,'×'+x.c)); fd.appendChild(b);
     });
-    row.appendChild(fd);
+    add(row,'achados',fd,'Achados e drops raros');
   }
   if(row.children.length) c.appendChild(row);
 }
@@ -2034,7 +2081,7 @@ fn main() {
     } else {
         WebViewBuilder::new_with_web_context(&mut ui_ctx)
     }
-        .with_html(DASH_HTML.replace("__NAMES__", &serde_json::to_string(&names0).unwrap()).replace("__TWI__", &serde_json::to_string(&twlog).unwrap()).replace("__KKI__", &serde_json::to_string(&kklog).unwrap()))
+        .with_html(DASH_HTML.replace("__NAMES__", &serde_json::to_string(&names0).unwrap()).replace("__OCULTA__", &serde_json::to_string(&cfg.grade_oculta).unwrap()).replace("__TWI__", &serde_json::to_string(&twlog).unwrap()).replace("__KKI__", &serde_json::to_string(&kklog).unwrap()))
         .with_bounds(rect(OFFSCREEN, 40, 800, 600))
         .with_ipc_handler({
             let p = proxy.clone();
@@ -2257,6 +2304,12 @@ fn main() {
                     Msg::LiveStatus(i, k, v) => {
                         if let Some(m) = lst.get_mut(i) { if kk[i].iter().any(|(x, _)| x == &k) { m.insert(k, v); } }
                         push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                        return;
+                    }
+                    Msg::GradeOculta(v) => {
+                        cfg.grade_oculta = v.into_iter().map(|x| x.chars().take(60).collect()).take(80).collect();
+                        logf!("grade: escondido {:?}", cfg.grade_oculta);
+                        save_config(&cfg);
                         return;
                     }
                     Msg::Acao(i, a) => {
