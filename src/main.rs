@@ -131,7 +131,7 @@ fn itens_baixos(v: &serde_json::Value, lim_bola: u64, lim_pocao: u64) -> Vec<Str
 
 const INSTA: &str = "sourafaelads";
 /// Versão deste app (compare com a "tag" da Release no GitHub, ex.: v0.37)
-const VERSAO: &str = "0.50";
+const VERSAO: &str = "0.51";
 /// Repositório onde saem as versões novas (Releases)
 const REPO_PADRAO: &str = "sourafaelads/pokeidle";
 fn repo_padrao() -> String { REPO_PADRAO.into() }
@@ -820,6 +820,8 @@ enum Msg {
     LiveShow(usize),
     LiveStatus(usize, String, serde_json::Value),
     SetLives(Vec<String>),
+    Acao(usize, String),
+    AcaoRes(usize, serde_json::Value),
     LivesPanel,
     TwLive(Vec<String>),
     TwCancel,
@@ -858,6 +860,11 @@ fn parse_msg(s: &str) -> Option<Msg> {
     if s == "rotom" { return Some(Msg::Rotom); }
     if s == "insta" { return Some(Msg::Insta); }
     if s == "livespanel" { return Some(Msg::LivesPanel); }
+    if let Some(r) = s.strip_prefix("acao:") {
+        let (i, a) = r.split_once(':')?;
+        if a == "reset" || a == "vender" { return i.parse().ok().map(|i| Msg::Acao(i, a.to_string())); }
+        return None;
+    }
     if let Some(j) = s.strip_prefix("lives:") { return serde_json::from_str::<Vec<String>>(j).ok().map(Msg::SetLives); }
     if let Some(n) = s.strip_prefix("liveshow:") { return n.parse().ok().map(Msg::LiveShow); }
     if s == "update" { return Some(Msg::OpenUpdate); }
@@ -1099,6 +1106,7 @@ const GAME_SCRIPT: &str = r#"(function(){
     out.estado = TX(Q('.eco-estado'));
     const bt = TX(Q('.bxp-total b')); if (bt) out.bonus = bt;
     out.stats = QA('.eco-kpi').map(k => ({ l: TX(Q('.eco-kpi-rot', k)), v: TX(Q('.eco-kpi-v', k)), r: TX(Q('.eco-kpi-h', k)), s: TX(Q('.eco-kpi-sub', k)) })).filter(x => x.l && x.v);
+    out.depotN = TX(Q('[data-eco-n="depot"]'));
     // achados: só os slots visíveis e com número
     out.found = [];
     out.foundIn = TX(Q('.eco-achados-lugar')).replace(/^[·\s]+/, '');
@@ -1297,6 +1305,50 @@ const GAME_SCRIPT: &str = r#"(function(){
     clearTimeout(timer); timer = setTimeout(statsTick, on ? 50 : 20000);
   };
   timer = setTimeout(statsTick, 3000);
+
+  // Ações pedidas pelo cartão da grade: zerar a sessão e vender todo o Depot (com a confirmação do próprio jogo)
+  window.__hubAcao = async function(a){
+    const res = (ok, msg) => { try { window.ipc.postMessage('acaores:' + JSON.stringify({ a, ok, msg })); } catch (_) {} };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    async function confirmar(){
+      for (let k = 0; k < 20; k++) {
+        const m = document.getElementById('confirmar');
+        if (m && !m.classList.contains('hidden')) { const b = document.getElementById('confirmar-sim'); if (b) { b.click(); return true; } }
+        await sleep(100);
+      }
+      return false;
+    }
+    try {
+      if (a === 'reset') {
+        const b = document.querySelector('button.eco-reset');
+        if (!b) return res(false, 'Abra o Modo Economia nessa conta');
+        b.click(); await confirmar(); await sleep(300);
+        return res(true, 'Sessão zerada');
+      }
+      if (a === 'vender') {
+        const abas = document.querySelector('#eco-cofre .eco-abas');
+        const antes = abas ? abas.getAttribute('data-aba') : '';
+        const tab = document.querySelector('[data-eco-aba="depot"]');
+        if (!tab) return res(false, 'Abra o Modo Economia nessa conta');
+        if (antes !== 'depot') { tab.click(); await sleep(400); }
+        let btn = null;
+        for (let k = 0; k < 20 && !btn; k++) {
+          btn = [...document.querySelectorAll('.mk-vender-tudo .mk-acao')].find(x => /vender/i.test(x.textContent || ''));
+          if (!btn) await sleep(150);
+        }
+        const info = TX(Q('.mk-vt-info'));
+        const volta = () => { if (antes && antes !== 'depot') { const t2 = document.querySelector('[data-eco-aba="' + antes + '"]'); if (t2) t2.click(); } };
+        if (!btn) { volta(); return res(false, 'Depot vazio'); }
+        btn.click();
+        const ok = await confirmar();
+        await sleep(700);
+        volta();
+        const m = /([\d.]+)\s*para vender.*?rende\s*([\d.]+)/i.exec(info);
+        return res(ok, ok ? (m ? 'Vendeu ' + m[1] + ' · +' + m[2] + ' de ouro' : 'Depot vendido') : 'O jogo não pediu confirmação');
+      }
+      res(false, 'Ação desconhecida');
+    } catch (e) { res(false, 'Erro: ' + e); }
+  };
 })();"#;
 
 // Comandos da barra viram uma "navegação" falsa para https://hub.cmd/..., que o app intercepta e cancela.
@@ -1413,11 +1465,18 @@ html,body{margin:0;height:100%;background:#140f13;color:#eee;font:14px 'Segoe UI
 .tm{font-weight:600;color:#7ee08a}
 .tm::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#3fbf55;margin-right:6px;vertical-align:1px}
 .bonus{color:#b9a2ff;font-weight:600}
-.st{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.st{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}
 .s{background:#1b1418;border-radius:8px;padding:8px 10px;min-width:0}
 .s .l{font-size:11px;letter-spacing:.04em;color:#a58ea0;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.s .v{font-size:clamp(16px,2vw,24px);font-weight:700;margin-top:2px;white-space:nowrap}
-.s .r{font-size:13px;color:#e0a5ff;white-space:nowrap}
+.s .v{font-size:clamp(15px,2vw,24px);font-weight:700;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.s .r{font-size:13px;color:#e0a5ff;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.acts{display:flex;gap:6px;margin-left:4px}
+.ab{background:transparent;color:#d8c7d2;border:1px solid #4b3642;border-radius:6px;padding:2px 9px;font:600 12px 'Segoe UI',system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.ab:hover{background:#2a1d25}
+.ab.conf{background:#f5c542;color:#1b1418;border-color:#f5c542}
+.ab.ok{color:#8be28f;border-color:#3b6b3e}
+.ab.err{color:#ff9b9b;border-color:#7a3434}
+.ab.run{opacity:.6;cursor:wait}
 .s .x{font-size:11px;color:#9a8a95;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .neg .v,.neg .r{color:#ff7a7a}
 .pos .v{color:#8be28f}
@@ -1494,7 +1553,7 @@ function fmtT(s){ s=Math.floor(s); var h=Math.floor(s/3600), m=Math.floor(s%3600
 setInterval(function(){
   var now=Date.now();
   document.querySelectorAll('.v[data-rate]').forEach(function(e){
-    var dt=(now-(+e.getAttribute('data-t0')))/3600000; e.textContent=fmtN(+e.getAttribute('data-base') + (+e.getAttribute('data-rate'))*dt);
+    var dt=(now-(+e.getAttribute('data-t0')))/3600000; e.setAttribute('data-full',fmtN(+e.getAttribute('data-base') + (+e.getAttribute('data-rate'))*dt)); fit(e);
   });
   document.querySelectorAll('.tm[data-sec]').forEach(function(e){
     e.textContent=fmtT(+e.getAttribute('data-sec') + (now-(+e.getAttribute('data-t0')))/1000);
@@ -1528,6 +1587,44 @@ function livesLine(i){
   var vb=lgBtn('👁 Ver','liveshow:'+i,true); vb.title='Mostrar a live aqui (para resgatar pontos). Feche no ✕ lá em cima.'; w.appendChild(vb);
   return w;
 }
+// Botões "Reset" e "Vender depot" do cartão: 1º clique pede confirmação, 2º executa no jogo.
+var ACT=[];
+function actBtns(i,d){
+  var w=el('span','acts'), now=Date.now(), st=ACT[i]||{};
+  function mk(a,txt,tip){
+    var b=el('button','ab'), s=st[a];
+    if(s&&s.until>now){ b.textContent=s.txt; b.className='ab '+s.cls; if(s.tip) b.title=s.tip; }
+    else { b.textContent=txt; b.title=tip; }
+    b.onclick=function(e){ e.stopPropagation(); var s=(ACT[i]||{})[a];
+      if(s&&s.cls==='run'&&s.until>Date.now()) return;
+      if(s&&s.cls==='conf'&&s.until>Date.now()){ setAct(i,a,'Fazendo…','run',15000); window.ipc.postMessage('acao:'+i+':'+a); }
+      else setAct(i,a,a==='vender'?'Vender tudo? Clique de novo':'Zerar? Clique de novo','conf',4000);
+    };
+    return b;
+  }
+  w.appendChild(mk('reset','↺ Reset','Zerar os contadores da sessão desta conta (igual ao Reset do jogo)'));
+  var n=d.depotN&&d.depotN!=='0'?' ('+d.depotN+')':'';
+  w.appendChild(mk('vender','💰 Vender depot'+n,'Vender todo o Depot desta conta (igual ao "Vender todo o Depot" do jogo; a Coleção fica)'));
+  return w;
+}
+function setAct(i,a,txt,cls,ms,tip){ if(!ACT[i]) ACT[i]={}; ACT[i][a]={txt:txt,cls:cls,until:Date.now()+ms,tip:tip||''}; render(i);
+  setTimeout(function(){ var s=(ACT[i]||{})[a]; if(s&&s.until<=Date.now()) render(i); }, ms+50); }
+window.__acao=function(i,r){ r=r||{}; setAct(i,r.a,(r.ok?'✓ ':'✕ ')+(r.msg||''),r.ok?'ok':'err',6000,r.msg); };
+
+// Número grande que não cabe no bloco vira "99,17 mi" (o valor inteiro fica no tooltip)
+function fmtC(v){ var a=Math.abs(v), s=v<0?'−':'', u=[[1e12,' tri'],[1e9,' bi'],[1e6,' mi'],[1e3,' mil']];
+  for(var k=0;k<u.length;k++) if(a>=u[k][0]) return s+(a/u[k][0]).toFixed(a/u[k][0]>=100?0:(a/u[k][0]>=10?1:2)).replace('.',',')+u[k][1];
+  return fmtN(v); }
+function fit(e){
+  var full=e.getAttribute('data-full')||e.textContent; e.setAttribute('data-full',full); e.textContent=full; e.title=''; e.style.fontSize='';
+  if(!e.clientWidth || e.scrollWidth<=e.clientWidth+1 || !/\d/.test(full)) return;
+  var h=/\/h$/.test(full); e.textContent=fmtC(pnum(full))+(h?'/h':''); e.title=full;
+  // ainda não coube: diminui a letra até caber (mínimo 11px)
+  var fs=parseFloat(getComputedStyle(e).fontSize)||16;
+  while(e.scrollWidth>e.clientWidth+1 && fs>11){ fs-=1; e.style.fontSize=fs+'px'; }
+}
+function fitAll(){ document.querySelectorAll('.s .v,.s .r').forEach(fit); }
+window.addEventListener('resize',fitAll);
 var LOW=[], TOP=[], TOPBASE=[];
 function bestFinal(b){ if(!b||!b.fin) return null; var f=function(t){return parseFloat(String(t).replace(/\./g,'').replace(',','.'))||0;};
   if(!b.fin.length) return {v:f(b.n), t:b.name+' '+b.n};
@@ -1548,6 +1645,7 @@ function render(i){
   if(ALERT[i]) h.appendChild(el('span','newdrop','★ Novo drop raro!'));
   if(d.bonus) h.appendChild(el('span','bonus','XP '+d.bonus));
   if(d.timer){ var tme=el('span','tm',d.timer); tme.setAttribute('data-sec',String(tsec(d.timer))); tme.setAttribute('data-t0',String(SEEN[i]||Date.now())); h.appendChild(tme); }
+  if(d.ok) h.appendChild(actBtns(i,d));
   c.appendChild(h);
   if(LOW[i]&&LOW[i].length) c.appendChild(el('div','lowb','🎒 Acabando: '+LOW[i].join(' · ')));
   if(d.kick) c.appendChild(el('div','warn','⚠ Conta desconectada: aberta em outro lugar. O farm desta conta pode ter parado. Clique para abrir.'));
@@ -1605,6 +1703,7 @@ function render(i){
     st.appendChild(b);
   });
   c.appendChild(st);
+  setTimeout(function(){ st.querySelectorAll('.v,.r').forEach(fit); },0);
   function capLine(x,cls,label){
     var bc=el('div',cls); bc.appendChild(el('span','lbl',label));
     var bsrc=/prev/.test(cls)?'':(x.img||sdSprite(x.name)); if(bsrc){var bim=document.createElement('img'); bim.src=bsrc; bim.onerror=function(){this.remove()}; bc.appendChild(bim);}
@@ -1902,6 +2001,10 @@ fn main() {
                     }
                     return;
                 }
+                if let Some(j) = body.strip_prefix("acaores:") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(j) { let _ = p.send_event(Msg::AcaoRes(i, v)); }
+                    return;
+                }
                 if let Some(nick) = body.strip_prefix("nick:") {
                     let nick: String = nick.trim().chars().take(24).collect();
                     if !nick.is_empty() { let _ = p.send_event(Msg::Nick(i, nick)); }
@@ -2154,6 +2257,18 @@ fn main() {
                     Msg::LiveStatus(i, k, v) => {
                         if let Some(m) = lst.get_mut(i) { if kk[i].iter().any(|(x, _)| x == &k) { m.insert(k, v); } }
                         push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                        return;
+                    }
+                    Msg::Acao(i, a) => {
+                        if let Some(g) = games.get(i) {
+                            logf!("conta{}: ação {}", i + 1, a);
+                            let _ = g.evaluate_script(&format!("window.__hubAcao&&window.__hubAcao({})", serde_json::to_string(&a).unwrap()));
+                        }
+                        return;
+                    }
+                    Msg::AcaoRes(i, v) => {
+                        logf!("conta{}: resultado {}", i + 1, v);
+                        let _ = dash.evaluate_script(&format!("window.__acao&&window.__acao({},{})", i, v));
                         return;
                     }
                     Msg::SetLives(v) => {
