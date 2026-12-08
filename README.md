@@ -27,7 +27,9 @@ Quem joga com várias contas sabe: 4 abas do jogo + 7 lives da Twitch abertas no
 | 🪶 **Leve de verdade** | Feito em Rust, com o motor do Edge que já vem no Windows. Usa uma fração da RAM de um navegador com tudo aberto. |
 | 💤 **Nunca congela** | As contas continuam rodando mesmo minimizadas ou fora da tela. Dá para deixar a noite toda. |
 | 📺 **Lives da Twitch e da Kick escondidas** | Você marca no painel **📺 Lives** quais streamers quer assistir (nenhum, um ou todos). Cada conta conectada assiste as marcadas **sem som, na menor qualidade e fora da tela**, e o app volta pra live sozinho se ela cair ou tiver raid. |
-| ▦ **Painel em grade** | As 4 contas lado a lado: XP/h, lucro/h, abates, capturas, "upa em X min", bônus ativos, melhor captura, itens e drops raros. |
+| ▦ **Painel em grade** | As 4 contas lado a lado: XP/h, lucro/h, abates, capturas, "upa em X min", bônus ativos, melhor captura, itens e drops raros. Números grandes se ajustam ao bloco (viram *99,2 mi*) quando a janela é pequena. |
+| ✏️ **Grade do seu jeito** | No **✏️ Personalizar**, clique no ✕ do que não quer ver (capturas, barras, cada número, imagens…). Tem o atalho **⚡ Ultra leve**, que deixa só os números. |
+| 💰 **Reset e Vender depot** | Botões em cada cartão: zeram a sessão ou vendem todo o Depot daquela conta sem abrir o jogo (2 cliques, com a confirmação do próprio jogo). |
 | 🎯 **Extensões** | Carrega a **/hunt for PokeIdle**, a **Rotom Sniper** (Cockpit no botão 🎯 ou `Ctrl+P`) e a **Smart Market**. |
 | 📊 **Medidor de RAM** | Mostra na barra quanto o app está usando, separado por conta, lives e extensões, e guarda o histórico em `memoria.csv`. |
 | 🎮 **Discord** | Mostra no seu perfil o Pokémon em campo, nível, onde está caçando e o tempo de sessão. |
@@ -151,7 +153,7 @@ Esses são do próprio jogo. O app só **mostra** quais estão ativos e quanto t
 | Botão | O que faz |
 |---|---|
 | **1 · 2 · 3 · 4** | Troca de conta. Duplo clique renomeia. **↻** recarrega só aquela conta. |
-| **▦ Grade** | Painel com todas as contas lado a lado. Clique num cartão para abrir a conta. |
+| **▦ Grade** | Painel com todas as contas lado a lado. Clique num cartão para abrir a conta. Em cada cartão: **↺ Reset** (zera a sessão) e **💰 Vender depot**. No canto, **✏️ Personalizar** esconde o que você não usa. |
 | **📺 Lives** | Escolhe quais lives da Twitch e da Kick ficam ligadas. |
 | **🎯 Rotom** | Abre o Cockpit da Rotom Sniper da conta aberta. |
 | **↻ Todas** | Recarrega todas as contas. |
@@ -212,6 +214,7 @@ Clique em **⚙** para abrir a pasta. **Feche o app antes de editar.**
 | `memoria_baixa` | `false` | Enxuga a memória das contas fora da vista |
 | `mostrar_insta` | `true` | Botão do Instagram do autor na barra |
 | `repo_github` | `sourafaelads/pokeidle` | Onde procurar versão nova (`""` = não procurar) |
+| `grade_oculta` | `[]` | Partes da grade escondidas (mais fácil pelo **✏️ Personalizar**) |
 | `alerta_bola` | `10000` | Avisa quando as pokébolas marcadas no automático somarem menos que isso (`0` = desligado) |
 | `alerta_pocao` | `10000` | O mesmo para as poções do automático |
 

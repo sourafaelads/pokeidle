@@ -1,4 +1,4 @@
-PokeIdle Hub (v0.50)
+PokeIdle Hub (v0.51)
 ====================
 Site, novidades e código: https://github.com/sourafaelads/pokeidle
 
@@ -49,6 +49,11 @@ GRADE (cada cartão)
   - Itens (pokébolas, poções — contorno vermelho abaixo de 100), Achados e Itens Raros
   - Alertas: "Novo drop raro!", "Conta desconectada (aberta em outro lugar)",
     "Mesma conta da aba X"
+  - ↺ Reset: zera a sessão da conta · 💰 Vender depot (N): vende todo o Depot
+    (2 cliques: o 1º pede confirmação; usa a confirmação do próprio jogo)
+  - ✏️ Personalizar (canto de baixo): clique no ✕ do que quiser esconder.
+    "⚡ Ultra leve" deixa só os números; "Mostrar tudo" volta ao normal.
+  - Números grandes viram "99,2 mi" quando não cabem (o valor inteiro aparece no mouse).
   Clique no cartão para abrir a conta.
 
 LIVES (bônus por live) — Twitch e Kick
@@ -88,6 +93,7 @@ CONFIG.JSON (feche o app antes de editar)
   "memoria_baixa"      enxugar memória das contas fora da vista — padrão false
   "motor_unico"        um motor para tudo (menos RAM) — padrão true
   "url"                endereço do jogo
+  "grade_oculta"       partes da grade escondidas (mais fácil pelo ✏️ Personalizar)
   "alerta_bola"        avisa (🎒 na aba) quando as pokébolas do automático ficam abaixo disso (padrão 10000; 0 = desligado)
   "alerta_pocao"       o mesmo para as poções (padrão 10000)
   "mostrar_insta"      true/false — botão do Instagram na barra
