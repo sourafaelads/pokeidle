@@ -563,6 +563,80 @@ fn twitch_ao_vivo(canais: &[String]) -> Option<Vec<String>> {
     Some(cs.iter().enumerate().filter(|(k, _)| d.get(format!("c{k}")).and_then(|u| u.get("stream")).map_or(false, |x| !x.is_null())).map(|(_, c)| c.clone()).collect())
 }
 
+// ---------- 🐞 relatório em 1 clique: vai direto para o canal do Discord do desenvolvedor ----------
+/// Endereço do webhook do Discord, gravado só na hora de compilar a versão oficial (não fica no código).
+const RELATORIO_URL: Option<&str> = option_env!("HUB_RELATORIO_URL");
+
+fn ultimos_bytes(p: &std::path::Path, max: usize) -> Vec<u8> {
+    let b = std::fs::read(p).unwrap_or_default();
+    if b.len() > max { b[b.len() - max..].to_vec() } else { b }
+}
+
+/// Envia os arquivos para o webhook (multipart). Devolve Ok(()) ou o motivo.
+fn enviar_relatorio(url: &str, texto: &str, arquivos: &[(&str, Vec<u8>)]) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("https://").ok_or("endereço inválido")?;
+    let (host, path) = rest.split_once('/').ok_or("endereço inválido")?;
+    let path = format!("/{}{}wait=true", path, if path.contains('?') { "&" } else { "?" });
+    let b = format!("----hub{}", std::process::id());
+    let mut body: Vec<u8> = Vec::new();
+    let payload = serde_json::json!({ "content": texto.chars().take(1900).collect::<String>(), "allowed_mentions": { "parse": [] } });
+    body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{payload}\r\n").as_bytes());
+    for (k, (nome, dados)) in arquivos.iter().enumerate() {
+        body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"files[{k}]\"; filename=\"{nome}\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n").as_bytes());
+        body.extend(dados);
+        body.extend(b"\r\n");
+    }
+    body.extend(format!("--{b}--\r\n").as_bytes());
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host, 443)).map_err(|e| e.to_string())?.next().ok_or("sem internet")?;
+    let tcp = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(10)).map_err(|_| "sem conexão".to_string())?;
+    let _ = tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+    let mut st = native_tls::TlsConnector::new().map_err(|e| e.to_string())?.connect(host, tcp).map_err(|e| e.to_string())?;
+    let head = format!("POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: PokeIdleHub/{VERSAO}\r\nContent-Type: multipart/form-data; boundary={b}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    st.write_all(head.as_bytes()).map_err(|e| e.to_string())?;
+    st.write_all(&body).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    let _ = st.take(64 * 1024).read_to_end(&mut resp);
+    let r = String::from_utf8_lossy(&resp);
+    let code: u32 = r.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    if (200..300).contains(&code) { Ok(()) } else { Err(format!("o servidor respondeu {code}")) }
+}
+
+fn report_rect(window: &tao::window::Window) -> Rect {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let tb = (TOOLBAR_H * scale).round() as u32;
+    let w = ((380.0 * scale).round() as u32).min(size.width);
+    let h = ((330.0 * scale).round() as u32).min(size.height.saturating_sub(tb));
+    rect(size.width.saturating_sub(w) as i32, tb as i32, w, h)
+}
+
+const REPORT_HTML: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+body{margin:0;background:#141016;color:#e8dfe6;font:13px/1.45 'Segoe UI',system-ui,sans-serif;border-left:1px solid #3a2a35;border-bottom:1px solid #3a2a35;height:100vh;display:flex;flex-direction:column;padding:12px 14px;gap:10px}
+header{display:flex;align-items:center}header b{font-size:15px}.sp{flex:1}
+button{background:#2a1d25;color:#e8dfe6;border:1px solid #4b3642;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit}
+#go{background:#7b4fd6;border-color:#7b4fd6;color:#fff;font-weight:700;padding:9px;font-size:14px}
+#go:disabled{opacity:.6;cursor:wait}
+p{margin:0;color:#a58ea0;font-size:12px}
+textarea{flex:1;min-height:70px;resize:none;background:#1f171c;color:#e8dfe6;border:1px solid #4b3642;border-radius:8px;padding:8px;font:inherit}
+#st{min-height:18px;font-weight:600}.ok{color:#6ee7a0}.err{color:#ff9b9b}
+</style></head><body>
+<header><b>🐞 Enviar relatório</b><span class="sp"></span><button id="x" title="Fechar (Esc)">✕</button></header>
+<p>Vai direto para o desenvolvedor: o registro do app e o uso de RAM. <b>Não vai senha nem login</b> (só o nick das contas).</p>
+<textarea id="t" maxlength="1500" placeholder="O que aconteceu? (opcional) Ex.: travou quando abri a grade"></textarea>
+<button id="go">Enviar relatório</button>
+<div id="st"></div>
+<script>
+function send(m){window.ipc.postMessage(m);}
+var go=document.getElementById('go'), st=document.getElementById('st');
+go.onclick=function(){ go.disabled=true; go.textContent='Enviando…'; st.textContent=''; send('reportsend:'+JSON.stringify(document.getElementById('t').value||'')); };
+window.__done=function(ok,msg){ go.disabled=false; go.textContent=ok?'Enviar outro':'Tentar de novo'; st.className=ok?'ok':'err'; st.textContent=msg; if(ok) document.getElementById('t').value=''; };
+document.getElementById('x').onclick=function(){send('report');};
+document.addEventListener('keydown',function(e){ if(e.key==='Escape') send('report'); });
+document.getElementById('t').focus();
+</script></body></html>"#;
+
 fn lives_rect(window: &tao::window::Window) -> Rect {
     let size = window.inner_size();
     let scale = window.scale_factor();
@@ -849,6 +923,9 @@ enum Msg {
     LiveStatus(usize, String, serde_json::Value),
     SetLives(Vec<String>),
     Acao(usize, String),
+    ReportPanel,
+    ReportSend(String),
+    ReportDone(bool, String),
     GradeOculta(Vec<String>),
     AcaoRes(usize, serde_json::Value),
     LivesPanel,
@@ -889,6 +966,8 @@ fn parse_msg(s: &str) -> Option<Msg> {
     if s == "rotom" { return Some(Msg::Rotom); }
     if s == "insta" { return Some(Msg::Insta); }
     if s == "livespanel" { return Some(Msg::LivesPanel); }
+    if s == "report" { return Some(Msg::ReportPanel); }
+    if let Some(j) = s.strip_prefix("reportsend:") { return serde_json::from_str::<String>(j).ok().map(Msg::ReportSend); }
     if let Some(j) = s.strip_prefix("gradeoculta:") { return serde_json::from_str::<Vec<String>>(j).ok().map(Msg::GradeOculta); }
     if let Some(r) = s.strip_prefix("acao:") {
         let (i, a) = r.split_once(':')?;
@@ -1435,7 +1514,7 @@ button:hover{{background:#4b3642}}
 <button onclick="send('reload:all')" title="Recarregar todas">↻ Todas</button>
 <button id="dm" onclick="send('dmode')" title="Como seu nick aparece no Discord (clique para trocar)">Discord: mostrar</button>
 <button id="mb" onclick="send('taskmgr')" title="Gerenciador do motor: RAM e CPU de cada página (contas, lives...)">📊 <span id="mem"></span></button>
-<button onclick="send('devtools')" title="Salvar diagnóstico (cópia da página) para o suporte">🐞</button>
+<button onclick="send('report')" title="Enviar um relatório para o desenvolvedor (1 clique)">🐞</button>
 <button onclick="send('config')" title="Abrir pasta de configuração">⚙</button>
 </div><script>
 function send(m){{
@@ -2156,6 +2235,8 @@ fn main() {
     let (mut rpc_ticks, mut rpc_rot) = (0usize, 0usize);
     let mut mem_ticks = 0usize; // medidor de RAM
     let mut livesp: Option<WebView> = None; // painel 📺 Lives
+    let mut reportp: Option<WebView> = None; // painel 🐞
+    let mut report_t: Option<std::time::Instant> = None; // último envio (evita mandar repetido)
 
     // ---- Lives com vídeo (Twitch e Kick): páginas escondidas por conta, iguais para todas
     let mut kk: Lives = (0..games.len()).map(|_| Vec::new()).collect();
@@ -2180,10 +2261,11 @@ fn main() {
             | Event::WindowEvent { event: WindowEvent::ScaleFactorChanged { .. }, .. } => {
                 if let Some((_, r)) = &rotom { let _ = r.set_bounds(rotom_rect(&window)); }
                 if let Some(r) = &livesp { let _ = r.set_bounds(lives_rect(&window)); }
+                if let Some(r) = &reportp { let _ = r.set_bounds(report_rect(&window)); }
                 apply_layout(&window, &toolbar, &dash, &games, &lay, &cfg, twl.as_ref().map(|x| &x.1).or(kkl.as_ref().map(|x| &x.1)).or(kshow.and_then(|k| kk.get(k).and_then(|v| v.first().map(|x| &x.1)))));
             }
             Event::UserEvent(m) => {
-                if !matches!(m, Msg::Stats(..) | Msg::Tick | Msg::TwStatus(..) | Msg::LiveStatus(..) | Msg::Mem(..) | Msg::TwLive(..)) { logf!("evento: {:?}", m); }
+                if !matches!(m, Msg::Stats(..) | Msg::Tick | Msg::TwStatus(..) | Msg::LiveStatus(..) | Msg::Mem(..) | Msg::TwLive(..) | Msg::ReportSend(..)) { logf!("evento: {:?}", m); }
                 match m {
                     Msg::Tab(i) if i < games.len() => {
                         if rotom.as_ref().map_or(false, |r| r.0 != i) { rotom = None; let _ = toolbar.evaluate_script("window.__rotom&&window.__rotom(false)"); }
@@ -2335,6 +2417,65 @@ fn main() {
                             }
                         }
                         push_lives(&dash, livesp.as_ref(), &kk, &lst);
+                        return;
+                    }
+                    Msg::ReportPanel => {
+                        if reportp.take().is_some() { return; }
+                        let b = if cfg.motor_unico {
+                            WebViewBuilder::new_with_web_context(&mut contexts[0]).with_additional_browser_args(args.clone()).with_browser_extensions_enabled(ext_on)
+                        } else {
+                            WebViewBuilder::new_with_web_context(&mut ui_ctx)
+                        };
+                        let p = proxy.clone();
+                        match b.with_html(REPORT_HTML).with_bounds(report_rect(&window))
+                            .with_ipc_handler(move |req| { if let Some(m) = parse_msg(req.body()) { let _ = p.send_event(m); } })
+                            .build_as_child(&window) {
+                            Ok(w) => { let _ = w.focus(); reportp = Some(w); }
+                            Err(e) => logf!("ERRO painel relatorio: {:?}", e),
+                        }
+                        return;
+                    }
+                    Msg::ReportSend(texto) => {
+                        if report_t.map_or(false, |t| t.elapsed().as_secs() < 60) {
+                            if let Some(w) = &reportp { let _ = w.evaluate_script("window.__done&&window.__done(false,'Espere 1 minuto para mandar outro.')"); }
+                            return;
+                        }
+                        report_t = Some(std::time::Instant::now());
+                        // pede uma medição de RAM nova para ir junto
+                        if cfg.motor_unico { pedir_memoria(&toolbar, &proxy); }
+                        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(base_dir);
+                        let nicks_txt: Vec<String> = (0..games.len()).map(|i| display_name(&cfg, &nicks, i)).collect();
+                        let paginas: usize = kk.iter().map(|v| v.len()).sum();
+                        let resumo = format!(
+                            "PokeIdle Hub v{}\nWindows: {} {}\nContas: {} ({})\nTwitch: {:?}\nKick: {:?}\nLives marcadas: {:?} ({} páginas abertas)\nAberto há: {} min\nmotor_unico={} pausar_desenho={} extensões={}\n\nMensagem:\n{}\n",
+                            VERSAO, std::env::consts::OS, std::env::consts::ARCH, games.len(), nicks_txt.join(", "),
+                            twlog, kklog, cfg.lives, paginas, T0.get().map(|t| t.elapsed().as_secs() / 60).unwrap_or(0),
+                            cfg.motor_unico, cfg.pausar_desenho, ext_on, texto.trim());
+                        logf!("relatorio: enviando ({} caracteres de mensagem)", texto.len());
+                        let titulo = format!("🐞 **Relatório** · v{} · {} · {}\n{}", VERSAO, nicks_txt.first().cloned().unwrap_or_default(),
+                            if cfg.lives.is_empty() { "sem lives".to_string() } else { format!("{} lives / {} páginas", cfg.lives.len(), paginas) },
+                            if texto.trim().is_empty() { "(sem mensagem)".to_string() } else { format!("> {}", texto.trim().replace('\n', "\n> ")) });
+                        let p = proxy.clone();
+                        let _ = std::thread::Builder::new().name("relatorio".into()).spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(2)); // dá tempo da medição de RAM entrar no log
+                            let log = ultimos_bytes(&dir.join("log.txt"), 600 * 1024);
+                            let mem = ultimos_bytes(&dir.join("memoria.csv"), 200 * 1024);
+                            let r = match RELATORIO_URL {
+                                Some(u) => enviar_relatorio(u, &titulo, &[("resumo.txt", resumo.clone().into_bytes()), ("log.txt", log), ("memoria.csv", mem)]),
+                                None => {
+                                    let f = dir.join("relatorio.txt");
+                                    let mut t = resumo.into_bytes(); t.extend(b"\n----- log.txt -----\n"); t.extend(log);
+                                    std::fs::write(&f, t).map_err(|e| e.to_string()).and(Err("Esta versão não envia sozinha: mande o arquivo relatorio.txt (na pasta do app) para o desenvolvedor.".into()))
+                                }
+                            };
+                            let _ = p.send_event(match r { Ok(()) => Msg::ReportDone(true, "✓ Enviado! Valeu, o desenvolvedor já recebeu.".into()), Err(e) => Msg::ReportDone(false, format!("Não deu para enviar: {e}")) });
+                        });
+                        return;
+                    }
+                    Msg::ReportDone(ok, msg) => {
+                        logf!("relatorio: {}", msg);
+                        if !ok { report_t = None; }
+                        if let Some(w) = &reportp { let _ = w.evaluate_script(&format!("window.__done&&window.__done({},{})", ok, serde_json::to_string(&msg).unwrap())); }
                         return;
                     }
                     Msg::GradeOculta(v) => {
