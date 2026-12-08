@@ -134,7 +134,7 @@ fn itens_baixos(v: &serde_json::Value, lim_bola: u64, lim_pocao: u64) -> Vec<Str
 
 const INSTA: &str = "sourafaelads";
 /// Versão deste app (compare com a "tag" da Release no GitHub, ex.: v0.37)
-const VERSAO: &str = "0.51";
+const VERSAO: &str = "0.52";
 /// Repositório onde saem as versões novas (Releases)
 const REPO_PADRAO: &str = "sourafaelads/pokeidle";
 fn repo_padrao() -> String { REPO_PADRAO.into() }
@@ -363,6 +363,9 @@ const LIVE_JS: &str = r#"(function(){
     localStorage.setItem('volume', '0');
   } catch (_) {} }
   const cur = () => location.pathname.replace(/^\//, '').split('/')[0].toLowerCase();
+  // Página "dormindo": enquanto a live está offline, fica num arquivo minúsculo do próprio site (quase sem RAM)
+  // e só confere a cada 2 min se o streamer entrou; quando entra, volta pro canal.
+  const SLEEP = location.pathname === '/robots.txt';
   async function isLive(){
     try {
       if (PLAT === 'twitch') {
@@ -411,10 +414,26 @@ const LIVE_JS: &str = r#"(function(){
     if (PLAT === 'twitch') { try { return String(JSON.parse(localStorage.getItem('video-quality') || '{}').default || '').replace(/30$/, ''); } catch (_) { return ''; } }
     return Q === 'auto' ? '' : Q;
   }
-  let prevLive = null, stuck = 0, reloadT = Date.now(), lastSay = '', sayT = 0;
+  if (SLEEP) {
+    try { document.documentElement.innerHTML = ''; } catch (_) {}
+    say({ st: 'offline', q: '' });
+    const poll = async () => { const l = await isLive(); if (l === true) location.href = '/' + CH; else say({ st: 'offline', q: '' }); };
+    setTimeout(poll, 30000); setInterval(poll, 120000);
+    return;
+  }
+  // iframes (extensões, anúncios, rastreadores) abrem um processo cada: tira todos, a live não precisa
+  const killFrames = () => { for (const f of document.querySelectorAll('iframe')) { try { f.src = 'about:blank'; f.remove(); } catch (_) {} } };
+  setInterval(killFrames, 3000); setTimeout(killFrames, 1500);
+  const T0 = Date.now();
+  let prevLive = null, stuck = 0, offN = 0, reloadT = Date.now(), lastSay = '', sayT = 0;
   async function tick(){
     if (cur() !== CH) { location.href = '/' + CH; return; } // raid / redirecionou: volta pro canal
     const live = await isLive();
+    // offline por ~1,5 min: vai "dormir" numa página leve até o streamer voltar
+    offN = live === false ? offN + 1 : 0;
+    if (offN >= 3) { say({ st: 'offline', q: '' }); location.href = '/robots.txt'; return; }
+    // a página da live engorda com as horas (chat, emotes, buffers): recarrega a cada 2 h
+    if (live === true && Date.now() - T0 > 7200000 && Date.now() - reloadT > 600000) { reloadT = Date.now(); location.reload(); return; }
     gate();
     const p = playing();
     const st = live === false ? 'offline' : (p ? 'ok' : 'carregando');
@@ -463,7 +482,12 @@ fn make_live_window(i: usize, key: &str, cfg: &Config, contexts: &mut [WebContex
         })
         .build_as_child(window);
     match r {
-        Ok(w) => { logf!("live conta{}: abriu {}", i + 1, key); Some(w) }
+        Ok(w) => {
+            // página que nunca aparece na tela: pede ao motor para guardar o mínimo de cache
+            let _ = w.set_memory_low(true);
+            logf!("live conta{}: abriu {}", i + 1, key);
+            Some(w)
+        }
         Err(e) => { logf!("ERRO live conta{} {}: {:?}", i + 1, key, e); None }
     }
 }
@@ -2302,7 +2326,14 @@ fn main() {
                         }
                     }
                     Msg::LiveStatus(i, k, v) => {
-                        if let Some(m) = lst.get_mut(i) { if kk[i].iter().any(|(x, _)| x == &k) { m.insert(k, v); } }
+                        if let Some(m) = lst.get_mut(i) {
+                            if kk[i].iter().any(|(x, _)| x == &k) {
+                                let antes = m.get(&k).and_then(|x| x.get("st")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let agora = v.get("st").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                if antes != agora { logf!("live conta{} {}: {} {}", i + 1, k, agora, v.get("q").and_then(|x| x.as_str()).unwrap_or("")); }
+                                m.insert(k, v);
+                            }
+                        }
                         push_lives(&dash, livesp.as_ref(), &kk, &lst);
                         return;
                     }
