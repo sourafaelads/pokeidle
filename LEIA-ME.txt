@@ -1,4 +1,4 @@
-PokeIdle Hub (v0.51)
+PokeIdle Hub (v0.52)
 ====================
 Site, novidades e código: https://github.com/sourafaelads/pokeidle
 
@@ -32,7 +32,7 @@ BARRA DE CIMA
   Discord: ...    como o nick aparece no Discord: mostrar / borrar / esconder
   📊 x,xx GB      RAM do app (passe o mouse: por conta, lives, extensões; clique: gerenciador)
                   histórico em memoria.csv, ao lado do .exe
-  🐞              salva uma cópia das páginas para diagnóstico
+  🐞              manda um relatório pro desenvolvedor (1 clique; sem senha nem login)
   ⚙               abre a pasta de configuração (config.json)
 
 ATALHOS
@@ -60,7 +60,8 @@ LIVES (bônus por live) — Twitch e Kick
   O jogo só conta quem está com o VÍDEO rodando. Marque no 📺 Lives as que quiser:
   cada conta conectada assiste as marcadas escondida, sem som e na menor qualidade.
   Cada live marcada pesa uns 300-500 MB POR CONTA (4 contas = 4 páginas).
-  Live offline espera e entra sozinha; se tiver raid, o app volta pro canal.
+  Live offline "dorme" numa página leve e entra sozinha quando o streamer volta;
+  se tiver raid, o app volta pro canal. Na Twitch, só 2 lives por conta rendem pontos.
   IMPORTANTE: a Twitch/Kick conectada no cartão tem que ser a MESMA vinculada
   àquela conta dentro do jogo. Duas contas não podem usar a mesma Twitch.
 

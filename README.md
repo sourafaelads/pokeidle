@@ -58,6 +58,7 @@ Medido no Gerenciador de Tarefas, num PC com 14 GB de RAM (v0.43, com a Twitch a
 **Por que fica tão leve**
 
 - **Live só quando você quer:** nada abre sozinho. As marcadas rodam sem som, na menor qualidade e fora da tela.
+- **Live offline "dorme":** troca por uma página de texto minúscula e só volta quando o streamer entra. A live também perde os anúncios e extensões (cada um abria um processo) e recarrega a cada 2 h para não inchar.
 - **Um motor só:** as 4 contas dividem o mesmo motor (cada uma com o próprio login), em vez de 4 navegadores.
 - **Conta fora da vista não desenha:** o jogo continua rodando, mas sem gastar CPU/GPU pintando a tela.
 - **Grade leve:** o painel lê só os números do jogo, em vez de mostrar 4 jogos encolhidos.
@@ -159,7 +160,7 @@ Esses são do próprio jogo. O app só **mostra** quais estão ativos e quanto t
 | **↻ Todas** | Recarrega todas as contas. |
 | **Discord: …** | Como seu nick aparece no Discord: *mostrar*, *borrar* ou *esconder*. |
 | **📊 x,xx GB** | RAM total do app. Passe o mouse para ver por conta, lives e extensões; clique para o gerenciador do motor. |
-| **🐞** | Salva uma cópia da página para diagnóstico (para mandar em caso de bug). |
+| **🐞** | Manda um relatório para o desenvolvedor em 1 clique (o registro do app e o uso de RAM — sem senha nem login). |
 | **⚙** | Abre a pasta de configuração. |
 
 ### ⌨️ Atalhos
@@ -287,6 +288,8 @@ cargo build --release
 
 O executável sai em `target\release\pokeidle-hub.exe`. Copie o `WebView2Loader.dll` da Release para a mesma pasta.
 
+> O envio da 🐞 só funciona na versão oficial (o endereço de destino entra na hora de compilar, pela variável `HUB_RELATORIO_URL`). Sem ela, a 🐞 salva um `relatorio.txt` na pasta do app.
+
 **Estrutura**
 
 ```
@@ -303,7 +306,9 @@ Quer mandar código? Leia o [guia de contribuição](CONTRIBUTING.md).
 
 ## 🐞 Bugs e ideias
 
-Achou um problema ou tem uma ideia? Abra uma issue — leva 1 minuto:
+**Achou um problema?** O jeito mais fácil: clique na **🐞** dentro do app, escreva o que aconteceu e clique em **Enviar relatório**. Pronto, chega direto pra mim.
+
+Prefere o GitHub ou tem uma ideia? Abra uma issue:
 
 <div align="center">
 
